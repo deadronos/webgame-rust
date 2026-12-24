@@ -18,6 +18,8 @@ function byId<T extends HTMLElement>(id: string): T {
 export class FlightDeckHud {
   private readonly client: GalaxyClient;
   private readonly scenes: readonly SceneSummary[];
+  private readonly abortController = new AbortController();
+  private disposed = false;
 
   private readonly hudRoot = byId<HTMLDivElement>("hud-root");
   private readonly hudRestoreBtn = byId<HTMLButtonElement>("hud-restore-btn");
@@ -57,15 +59,27 @@ export class FlightDeckHud {
     this.client = client;
     this.scenes = client.getCinematicScenes();
 
-    const toolbar = byId<HTMLDivElement>("flight-toolbar");
-    installToolbarFocusgroupFallback(toolbar);
+    try {
+      const toolbar = byId<HTMLDivElement>("flight-toolbar");
+      installToolbarFocusgroupFallback(toolbar, this.abortController.signal);
 
-    this.renderAtlas(client.getSystemsCatalog());
-    this.renderSceneList(this.scenes);
-    this.bindControls();
+      this.renderAtlas(client.getSystemsCatalog());
+      this.renderSceneList(this.scenes);
+      this.bindControls();
+    } catch (err: unknown) {
+      this.abortController.abort();
+      throw err;
+    }
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.abortController.abort();
   }
 
   public updateTelemetry(t: TelemetrySnapshot): void {
+    if (this.disposed) return;
     this.regimeBadge.textContent = t.scale_regime;
     this.targetTitle.textContent = t.planet_name;
     this.targetSubtitle.textContent = `${t.system_name} · ${t.sector_name} · ${t.planet_archetype}`;
@@ -94,6 +108,7 @@ export class FlightDeckHud {
   }
 
   public handleShortcut(code: string): void {
+    if (this.disposed) return;
     switch (code) {
       case "KeyH":
         this.toggleHud();
@@ -129,32 +144,46 @@ export class FlightDeckHud {
   }
 
   private bindControls(): void {
-    this.btnCinematic.addEventListener("click", () => this.toggleCinematic());
-    this.btnNextScene.addEventListener("click", () => this.nextScene());
-    this.btnPause.addEventListener("click", () => this.togglePause());
-    this.btnOrbits.addEventListener("click", () => this.toggleOrbits());
-    this.btnHideHud.addEventListener("click", () => this.toggleHud());
-    this.hudRestoreBtn.addEventListener("click", () => this.toggleHud());
+    const { signal } = this.abortController;
+
+    this.btnCinematic.addEventListener("click", () => this.toggleCinematic(), { signal });
+    this.btnNextScene.addEventListener("click", () => this.nextScene(), { signal });
+    this.btnPause.addEventListener("click", () => this.togglePause(), { signal });
+    this.btnOrbits.addEventListener("click", () => this.toggleOrbits(), { signal });
+    this.btnHideHud.addEventListener("click", () => this.toggleHud(), { signal });
+    this.hudRestoreBtn.addEventListener("click", () => this.toggleHud(), { signal });
 
     document.querySelectorAll<HTMLButtonElement>("[data-zoom]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const level = Number(btn.dataset["zoom"]) as ZoomPreset;
-        this.client.zoomPreset(level);
-        this.announce(`Zooming to ${btn.textContent?.trim() ?? "target"} scale`);
-      });
+      btn.addEventListener(
+        "click",
+        () => {
+          const level = Number(btn.dataset["zoom"]) as ZoomPreset;
+          this.client.zoomPreset(level);
+          this.announce(`Zooming to ${btn.textContent?.trim() ?? "target"} scale`);
+        },
+        { signal },
+      );
     });
 
-    this.sliderTimeScale.addEventListener("input", () => {
-      const value = Number(this.sliderTimeScale.value);
-      this.outTimeScale.textContent = `${value.toFixed(1)}×`;
-      this.client.setTimeScale(value);
-    });
+    this.sliderTimeScale.addEventListener(
+      "input",
+      () => {
+        const value = Number(this.sliderTimeScale.value);
+        this.outTimeScale.textContent = `${value.toFixed(1)}×`;
+        this.client.setTimeScale(value);
+      },
+      { signal },
+    );
 
-    this.sliderBloom.addEventListener("input", () => {
-      const value = Number(this.sliderBloom.value);
-      this.outBloom.textContent = value.toFixed(2);
-      this.client.setBloomStrength(value);
-    });
+    this.sliderBloom.addEventListener(
+      "input",
+      () => {
+        const value = Number(this.sliderBloom.value);
+        this.outBloom.textContent = value.toFixed(2);
+        this.client.setBloomStrength(value);
+      },
+      { signal },
+    );
   }
 
   private renderAtlas(systems: readonly SystemSummary[]): void {
@@ -224,22 +253,30 @@ export class FlightDeckHud {
         orbitBtn.type = "button";
         orbitBtn.className = "atlas-action";
         orbitBtn.textContent = "Orbit";
-        orbitBtn.addEventListener("click", () => {
-          this.client.warpToBody(sys.index, planet.index, 2.2);
-          this.hidePopoverSafe(this.atlasPopover);
-          this.announce(`Warping to ${planet.name} orbit`);
-        });
+        orbitBtn.addEventListener(
+          "click",
+          () => {
+            this.client.warpToBody(sys.index, planet.index, 2.2);
+            this.hidePopoverSafe(this.atlasPopover);
+            this.announce(`Warping to ${planet.name} orbit`);
+          },
+          { signal: this.abortController.signal },
+        );
 
         const surfaceBtn = document.createElement("button");
         surfaceBtn.type = "button";
         surfaceBtn.className = "atlas-action primary";
         surfaceBtn.textContent = planet.archetype === "Banded Gas Giant" ? "Skim" : "Surface";
-        surfaceBtn.addEventListener("click", () => {
-          const destAlt = planet.archetype === "Banded Gas Giant" ? 0.72 : 0.011;
-          this.client.warpToBody(sys.index, planet.index, destAlt);
-          this.hidePopoverSafe(this.atlasPopover);
-          this.announce(`Descending toward ${planet.name} surface`);
-        });
+        surfaceBtn.addEventListener(
+          "click",
+          () => {
+            const destAlt = planet.archetype === "Banded Gas Giant" ? 0.72 : 0.011;
+            this.client.warpToBody(sys.index, planet.index, destAlt);
+            this.hidePopoverSafe(this.atlasPopover);
+            this.announce(`Descending toward ${planet.name} surface`);
+          },
+          { signal: this.abortController.signal },
+        );
 
         actions.append(orbitBtn, surfaceBtn);
         row.append(info, actions);
@@ -275,10 +312,14 @@ export class FlightDeckHud {
       desc.textContent = scene.description;
 
       card.append(title, desc);
-      card.addEventListener("click", () => {
-        this.launchScene(scene.id);
-        this.hidePopoverSafe(this.cinemaPopover);
-      });
+      card.addEventListener(
+        "click",
+        () => {
+          this.launchScene(scene.id);
+          this.hidePopoverSafe(this.cinemaPopover);
+        },
+        { signal: this.abortController.signal },
+      );
       this.sceneList.append(card);
     }
   }
@@ -351,7 +392,8 @@ export class FlightDeckHud {
     }
   }
 
-  private announce(message: string): void {
+  public announce(message: string): void {
+    if (this.disposed) return;
     this.statusEl.textContent = message;
   }
 }
