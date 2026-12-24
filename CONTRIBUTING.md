@@ -76,7 +76,7 @@ npm run test:e2e
 
 ## CI gates
 
-- `.github/workflows/ci.yml` runs on every branch `push` and `pull_request`. It is also a reusable workflow (`workflow_call`) invoked by `.github/workflows/deploy.yml` before the GitHub Pages deployment build.
+- `.github/workflows/ci.yml` runs on pushes to `main` and on `pull_request`. It is also a reusable workflow (`workflow_call`) invoked by `.github/workflows/deploy.yml` before the GitHub Pages deployment build, so release tags are checked through the deploy workflow rather than running CI twice.
 - CI runs Rust formatting, `clippy -D warnings`, Rust tests, the WASM build, `npm run check`, TypeScript unit tests, the production Vite build, and the Chromium browser smoke test.
 - The smoke test fails on uncaught page errors, console errors, failed requests, missing/lost WebGL2 contexts, or a blank canvas frame.
 - Playwright reports and test results are uploaded as workflow artifacts when a browser test fails.
