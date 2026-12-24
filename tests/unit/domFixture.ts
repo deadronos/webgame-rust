@@ -63,7 +63,7 @@ export const sampleSystems: readonly SystemSummary[] = [
         subtitle: "Cratered Horizon Moon of Hyperion",
         archetype: "Cratered Moon",
         radius_km: 2_680,
-        orbit_au: 0.22,
+        orbit_au: 0.00614982015248697,
         has_rings: false,
         is_moon: true,
         accent_hex: "#c2ccdd",

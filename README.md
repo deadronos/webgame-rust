@@ -27,6 +27,7 @@ All spatial units, zoom clamps, presets, progress normalization, and the galaxy/
 - **Frames:** focused-body planet radii, host-star system AU, and galaxy light-years. Physical radii (`radius_km / KM_PER_AU`) are kept distinct from the deliberately stylized visual radii used by the renderer.
 - **Zoom range:** the single altitude range is `0.0035..50,000` planet radii; surface, orbit, system, and galaxy presets all resolve through the same model. At maximum zoom every body reaches at least **120,000 light-years** (verified by unit tests).
 - **System ↔ galaxy handoff:** the system and galaxy passes crossfade over `4.5..95 AU` from the host star using complementary weights, share one camera direction, and switch coordinate frames only while the incoming pass has zero weight—so there is no hidden coordinate jump. Camera, renderer, and telemetry all read distances from the same `ScaleSample::derive` path.
+- **Visual-orbit clearance:** physical orbits stay in true AU for telemetry and validation. Tight moons whose physical orbit lies inside the combined stylized visual spheres (such as Titanis around Hyperion) get a radial visual-only orbit scale for rendering, keeping bodies, rendered orbit paths, and moonrise framing outside the primary's visual volume.
 
 ## Local Development
 

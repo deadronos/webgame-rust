@@ -34,6 +34,14 @@ pub struct RenderFrame {
     pub bloom_strength: f32,
 }
 
+const ORBIT_PATH_SAMPLES: usize = 160;
+
+#[derive(Clone, Copy, Debug)]
+struct OrbitPathRange {
+    first: i32,
+    count: i32,
+}
+
 struct GlProgram {
     gl: Gl,
     program: WebGlProgram,
@@ -404,7 +412,8 @@ pub struct Renderer {
     galaxy_nebula_mesh: MeshGpu,
     sky_star_mesh: MeshGpu,
     unit_sphere: MeshGpu,
-    orbit_circle: MeshGpu,
+    orbit_path_mesh: MeshGpu,
+    orbit_path_ranges: Vec<Vec<OrbitPathRange>>,
     ring_mesh_cache: RingMeshCache,
     empty_vao: WebGlVertexArrayObject,
 
@@ -451,7 +460,9 @@ impl Renderer {
         let galaxy_nebula_mesh = upload_nebulae(&gl, &universe.nebulae)?;
         let sky_star_mesh = upload_stars(&gl, &universe.background_stars)?;
         let unit_sphere = build_uv_sphere(&gl, 96, 64)?;
-        let orbit_circle = build_orbit_circle(&gl, 160)?;
+        let (orbit_vertices, orbit_path_ranges) =
+            collect_orbit_path_vertices(universe, ORBIT_PATH_SAMPLES);
+        let orbit_path_mesh = build_orbit_path_mesh(&gl, &orbit_vertices)?;
         let empty_vao = gl
             .create_vertex_array()
             .ok_or_else(|| "Failed to create empty VAO".to_string())?;
@@ -478,7 +489,8 @@ impl Renderer {
             galaxy_nebula_mesh,
             sky_star_mesh,
             unit_sphere,
-            orbit_circle,
+            orbit_path_mesh,
+            orbit_path_ranges,
             ring_mesh_cache: RingMeshCache::new(),
             empty_vao,
             targets: None,
@@ -516,7 +528,7 @@ impl Renderer {
         self.galaxy_nebula_mesh.destroy();
         self.sky_star_mesh.destroy();
         self.unit_sphere.destroy();
-        self.orbit_circle.destroy();
+        self.orbit_path_mesh.destroy();
         self.ring_mesh_cache.destroy();
         self.targets = None;
         if let Some(mut quadtree) = self.quadtree.take() {
@@ -597,8 +609,8 @@ impl Renderer {
 
         let system = &universe.systems[frame.system_index];
         let focused_planet = &system.planets[frame.planet_index];
-        let focused_planet_pos_au =
-            focused_planet.orbital_position_au(frame.sim_time, &system.planets);
+        let body_positions = scale::visual_body_positions_au(system, frame.sim_time);
+        let focused_planet_pos_au = body_positions[frame.planet_index];
 
         // One shared conversion path for camera, render passes, and telemetry.
         let scale_sample = ScaleSample::derive(
@@ -774,19 +786,23 @@ impl Renderer {
                 self.gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
                 self.gl.depth_mask(false);
                 self.prog_orbit_line.bind(&self.gl);
-                self.gl.bind_vertex_array(Some(&self.orbit_circle.vao));
+                self.gl.bind_vertex_array(Some(&self.orbit_path_mesh.vao));
 
-                for p in &system.planets {
-                    let center_au = if let Some(parent_idx) = p.parent_index {
-                        system.planets[parent_idx]
-                            .orbital_position_au(frame.sim_time, &system.planets)
-                    } else {
-                        DVec3::ZERO
+                for (body_idx, p) in system.planets.iter().enumerate() {
+                    let Some(range) = self
+                        .orbit_path_ranges
+                        .get(frame.system_index)
+                        .and_then(|ranges| ranges.get(body_idx))
+                        .copied()
+                    else {
+                        continue;
                     };
+                    let center_au = p
+                        .parent_index
+                        .and_then(|parent_idx| body_positions.get(parent_idx).copied())
+                        .unwrap_or(DVec3::ZERO);
                     let center_rel = (center_au - cam_pos_au).as_vec3();
-                    let tilt_m = Mat4::from_rotation_x(p.orbit_inclination as f32);
-                    let scale_m = Mat4::from_scale(Vec3::splat(p.orbit_radius_au as f32));
-                    let mvp = vp_sys * Mat4::from_translation(center_rel) * tilt_m * scale_m;
+                    let mvp = vp_sys * Mat4::from_translation(center_rel);
                     self.prog_orbit_line.set_mat4(&self.gl, "uViewProj", &mvp);
                     self.prog_orbit_line
                         .set_vec3(&self.gl, "uCenterOffset", Vec3::ZERO);
@@ -806,8 +822,7 @@ impl Renderer {
                             orbit_alpha * 0.7
                         },
                     );
-                    self.gl
-                        .draw_arrays(Gl::LINE_LOOP, 0, self.orbit_circle.count);
+                    self.gl.draw_arrays(Gl::LINE_LOOP, range.first, range.count);
                 }
                 self.gl.depth_mask(true);
                 self.gl.disable(Gl::BLEND);
@@ -841,14 +856,10 @@ impl Renderer {
 
             // 2C: Non-focused planets (and focused planet if in system view or Gas Giant)
             // Sort planets back-to-front so transparent rings & atmospheres blend cleanly
-            let mut planet_order: Vec<(usize, f64)> = system
-                .planets
+            let mut planet_order: Vec<(usize, f64)> = body_positions
                 .iter()
                 .enumerate()
-                .map(|(i, p)| {
-                    let pos = p.orbital_position_au(frame.sim_time, &system.planets);
-                    (i, (pos - cam_pos_au).length_squared())
-                })
+                .map(|(i, pos)| (i, (*pos - cam_pos_au).length_squared()))
                 .collect();
             planet_order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
@@ -858,7 +869,14 @@ impl Renderer {
                     continue;
                 }
                 let p = &system.planets[idx];
-                self.draw_distant_planet(system, p, cam_pos_au, &vp_sys, frame)?;
+                self.draw_distant_planet(
+                    system,
+                    p,
+                    body_positions[idx],
+                    cam_pos_au,
+                    &vp_sys,
+                    frame,
+                )?;
             }
 
             // 2D: Additive solar corona billboard (blended over star with depth test so planets can eclipse the sun!)
@@ -1217,11 +1235,11 @@ impl Renderer {
         &mut self,
         system: &StarSystem,
         p: &PlanetDef,
+        pos_au: DVec3,
         cam_pos_au: DVec3,
         vp_sys: &Mat4,
         frame: &RenderFrame,
     ) -> Result<(), String> {
-        let pos_au = p.orbital_position_au(frame.sim_time, &system.planets);
         let offset = (pos_au - cam_pos_au).as_vec3();
         let radius = scale::planet_visual_radius_au(p.radius_km) as f32;
         let sun_dir = (-pos_au).normalize_or_zero().as_vec3();
@@ -1614,13 +1632,34 @@ fn build_uv_sphere(gl: &Gl, segs: usize, rings: usize) -> Result<MeshGpu, String
     })
 }
 
-fn build_orbit_circle(gl: &Gl, segments: usize) -> Result<MeshGpu, String> {
-    let mut verts = Vec::with_capacity(segments * 3);
-    for i in 0..segments {
-        let a = (i as f32 / segments as f32) * std::f32::consts::TAU;
-        verts.push(a.cos());
-        verts.push(0.0);
-        verts.push(a.sin());
+fn collect_orbit_path_vertices(
+    universe: &GalaxyUniverse,
+    samples: usize,
+) -> (Vec<[f32; 3]>, Vec<Vec<OrbitPathRange>>) {
+    let mut vertices = Vec::new();
+    let mut ranges = Vec::with_capacity(universe.systems.len());
+    for system in &universe.systems {
+        let mut system_ranges = Vec::with_capacity(system.planets.len());
+        for body_idx in 0..system.planets.len() {
+            let path = scale::visual_orbit_path_au(system, body_idx, samples);
+            let first = vertices.len() as i32;
+            for point in &path {
+                vertices.push([point.x as f32, point.y as f32, point.z as f32]);
+            }
+            system_ranges.push(OrbitPathRange {
+                first,
+                count: path.len() as i32,
+            });
+        }
+        ranges.push(system_ranges);
+    }
+    (vertices, ranges)
+}
+
+fn build_orbit_path_mesh(gl: &Gl, vertices: &[[f32; 3]]) -> Result<MeshGpu, String> {
+    let mut data = Vec::with_capacity(vertices.len() * 3);
+    for vertex in vertices {
+        data.extend_from_slice(vertex);
     }
     let vao = gl.create_vertex_array().ok_or("orbit VAO failed")?;
     let vbo = match gl.create_buffer() {
@@ -1633,7 +1672,7 @@ fn build_orbit_circle(gl: &Gl, segments: usize) -> Result<MeshGpu, String> {
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
     unsafe {
-        let view = js_sys::Float32Array::view(&verts);
+        let view = js_sys::Float32Array::view(&data);
         gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &view, Gl::STATIC_DRAW);
     }
     gl.enable_vertex_attrib_array(0);
@@ -1645,7 +1684,7 @@ fn build_orbit_circle(gl: &Gl, segments: usize) -> Result<MeshGpu, String> {
         vao,
         _vbo: vbo,
         _ibo: None,
-        count: segments as i32,
+        count: vertices.len() as i32,
         destroyed: false,
     })
 }
@@ -1797,6 +1836,60 @@ mod tests {
         assert_orthonormal(m_tilted);
         assert!(max_abs(m_tilted - planet_rotation_mat3_d(&tilted, 2.5)) < 1e-15);
         assert!(max_abs(m_tilted - planet_rotation_mat3_d(&planet, 2.5)) > 1e-3);
+    }
+
+    #[test]
+    fn rendered_orbit_paths_match_shared_orbital_evaluator() {
+        let universe = test_universe();
+        let (vertices, ranges) = collect_orbit_path_vertices(universe, ORBIT_PATH_SAMPLES);
+        assert_eq!(ranges.len(), universe.systems.len());
+        assert!(vertices.iter().flatten().all(|c| c.is_finite()));
+
+        for (sys_idx, system) in universe.systems.iter().enumerate() {
+            let system_ranges = &ranges[sys_idx];
+            assert_eq!(system_ranges.len(), system.planets.len());
+            for (body_idx, body) in system.planets.iter().enumerate() {
+                let range = system_ranges[body_idx];
+                let expected_path =
+                    scale::visual_orbit_path_au(system, body_idx, ORBIT_PATH_SAMPLES);
+                assert_eq!(range.count as usize, expected_path.len());
+                for (sample_idx, expected) in expected_path.iter().enumerate() {
+                    let vertex = vertices[range.first as usize + sample_idx];
+                    let rendered = Vec3::new(vertex[0], vertex[1], vertex[2]);
+                    assert!(
+                        (rendered - expected.as_vec3()).length() < 1e-4,
+                        "{} render path diverged from evaluator at sample {sample_idx}",
+                        body.name
+                    );
+                }
+
+                let sample_idx = ORBIT_PATH_SAMPLES / 4;
+                let mean_anomaly =
+                    (sample_idx as f64 / ORBIT_PATH_SAMPLES as f64) * std::f64::consts::TAU;
+                let t = (mean_anomaly - body.orbit.mean_anomaly_epoch_rad)
+                    / body.orbit.mean_motion_rad_per_s;
+                let positions = scale::visual_body_positions_au(system, t);
+                let parent_pos = body
+                    .parent_index
+                    .map(|parent_idx| positions[parent_idx])
+                    .unwrap_or(DVec3::ZERO);
+                let local_position = positions[body_idx] - parent_pos;
+                let vertex = vertices[range.first as usize + sample_idx];
+                let rendered_vertex = Vec3::new(vertex[0], vertex[1], vertex[2]);
+                assert!(
+                    (rendered_vertex - local_position.as_vec3()).length() < 1e-4,
+                    "{} evaluated position should lie on its rendered orbit arc",
+                    body.name
+                );
+                if local_position.y.abs() > 1e-6 {
+                    assert!(
+                        rendered_vertex.y * local_position.y as f32 > 0.0,
+                        "{} rendered inclination sign should match position sign",
+                        body.name
+                    );
+                }
+            }
+        }
     }
 
     #[test]

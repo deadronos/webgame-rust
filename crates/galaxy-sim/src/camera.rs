@@ -347,8 +347,7 @@ impl CameraController {
 
         // Pick a scenic sunlit angle for arrival
         let sys = &universe.systems[sys_idx];
-        let planet = &sys.planets[p_idx];
-        let pos_au = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let pos_au = sys.body_position_au(p_idx, self.sim_time);
         let sun_dir = (-pos_au).normalize_or_zero();
         // Arrive ~55 degrees from sub-solar point (dramatic terminator + sunlit hemisphere)
         let arrival_yaw = sun_dir.z.atan2(sun_dir.x) + 0.92;
@@ -673,7 +672,7 @@ impl CameraController {
                 + scale::GRAND_ODYSSEY_ORBIT_ALT_RADII.ln() * u)
                 .exp();
             let sys = &universe.systems[0];
-            let p_pos = sys.planets[1].orbital_position_au(self.sim_time, &sys.planets);
+            let p_pos = sys.body_position_au(1, self.sim_time);
             let sun_dir = (-p_pos).normalize_or_zero();
             let target_yaw = sun_dir.z.atan2(sun_dir.x) + 1.05;
             let yaw = 0.95 * (1.0 - u) + target_yaw * u;
@@ -829,7 +828,7 @@ impl CameraController {
     ) {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
-        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let p_pos = sys.body_position_au(self.planet_index, self.sim_time);
         let sun_world = (-p_pos).normalize_or_zero();
         let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
 
@@ -895,7 +894,7 @@ impl CameraController {
     ) {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
-        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let p_pos = sys.body_position_au(self.planet_index, self.sim_time);
         let sun_world = (-p_pos).normalize_or_zero();
         let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
 
@@ -1002,10 +1001,11 @@ impl CameraController {
     fn eval_moonrise_flyover(&mut self, universe: &GalaxyUniverse, t: f64, dt: f64) {
         let sys = &universe.systems[self.system_index];
         let moon = &sys.planets[self.planet_index];
-        let moon_pos = moon.orbital_position_au(self.sim_time, &sys.planets);
+        // Use the renderer's visual-orbit frame so moonrise framing matches the drawn system.
+        let moon_pos = scale::visual_body_position_au(sys, self.planet_index, self.sim_time);
         let parent_pos = moon
             .parent_index
-            .map(|idx| sys.planets[idx].orbital_position_au(self.sim_time, &sys.planets))
+            .map(|idx| scale::visual_body_position_au(sys, idx, self.sim_time))
             .unwrap_or(DVec3::ZERO);
 
         let to_giant = (parent_pos - moon_pos).normalize_or_zero();
@@ -1095,7 +1095,7 @@ impl CameraController {
     ) -> Telemetry {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
-        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let p_pos = sys.body_position_au(self.planet_index, self.sim_time);
         let sample = ScaleSample::derive(
             planet.radius_km,
             p_pos,
@@ -1260,7 +1260,7 @@ mod tests {
     fn scale_sample(c: &CameraController, universe: &GalaxyUniverse) -> ScaleSample {
         let sys = &universe.systems[c.system_index];
         let planet = &sys.planets[c.planet_index];
-        let p_pos = planet.orbital_position_au(c.sim_time, &sys.planets);
+        let p_pos = sys.body_position_au(c.planet_index, c.sim_time);
         ScaleSample::derive(planet.radius_km, p_pos, sys.galaxy_pos_ly, c.cam_rel_planet)
     }
 
@@ -1697,6 +1697,54 @@ mod tests {
     }
 
     #[test]
+    fn titanis_moonrise_camera_and_orbit_clear_hyperion_visual_sphere() {
+        let universe = test_universe();
+        let system = &universe.systems[0];
+        let hyperion = &system.planets[4];
+        let titanis = &system.planets[5];
+        let hyperion_visual = scale::planet_visual_radius_au(hyperion.radius_km);
+        let titanis_visual = scale::planet_visual_radius_au(titanis.radius_km);
+
+        let mut c = CameraController::new();
+        c.start_cinematic(CinematicScene::TitanisMoonrise);
+        for step in 0..40 {
+            c.update(0.05, universe);
+            let physical_positions = system.body_positions_au(c.sim_time);
+            let physical_separation = (physical_positions[5] - physical_positions[4]).length();
+            assert!(
+                physical_separation < hyperion_visual,
+                "physical Titanis orbit should stay physically close to Hyperion"
+            );
+
+            let visual_positions = scale::visual_body_positions_au(system, c.sim_time);
+            let moon_pos = visual_positions[5];
+            let hyperion_pos = visual_positions[4];
+            let separation = (moon_pos - hyperion_pos).length();
+            assert!(
+                separation > hyperion_visual + titanis_visual,
+                "step {step}: rendered Titanis must clear Hyperion's visual sphere"
+            );
+
+            let sample = ScaleSample::derive(
+                titanis.radius_km,
+                moon_pos,
+                system.galaxy_pos_ly,
+                c.cam_rel_planet,
+            );
+            let to_hyperion = hyperion_pos - sample.cam_pos_au;
+            assert!(
+                to_hyperion.length() > hyperion_visual * 1.5,
+                "step {step}: moonrise camera must stay outside Hyperion's visual volume"
+            );
+            let forward_dot = c.cam_forward.dot(to_hyperion.normalize());
+            assert!(
+                forward_dot > 0.5,
+                "step {step}: moonrise camera should frame Hyperion, forward dot {forward_dot}"
+            );
+        }
+    }
+
+    #[test]
     fn grand_odyssey_visits_all_chapters() {
         let universe = test_universe();
         let mut c = CameraController::new();
@@ -1877,7 +1925,7 @@ mod tests {
         let universe = test_universe();
         for (sys_idx, sys) in universe.systems.iter().enumerate() {
             for (planet_idx, planet) in sys.planets.iter().enumerate() {
-                let p_pos = planet.orbital_position_au(0.0, &sys.planets);
+                let p_pos = sys.body_position_au(planet_idx, 0.0);
                 let dir = if p_pos.length_squared() > 0.0 {
                     -p_pos.normalize()
                 } else {
@@ -1909,7 +1957,7 @@ mod tests {
             let frame = c.build_render_frame(1280, 720);
             let sys = &universe.systems[frame.system_index];
             let planet = &sys.planets[frame.planet_index];
-            let p_pos = planet.orbital_position_au(frame.sim_time, &sys.planets);
+            let p_pos = sys.body_position_au(frame.planet_index, frame.sim_time);
             let render_sample = ScaleSample::derive(
                 planet.radius_km,
                 p_pos,
