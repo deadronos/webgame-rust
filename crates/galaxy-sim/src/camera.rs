@@ -107,6 +107,7 @@ pub struct Telemetry {
     pub planet_archetype: String,
     pub scale_regime: String,
     pub altitude_display: String,
+    /// Human-readable world-space camera speed relative to the host star (not the focused body's orbital velocity).
     pub speed_display: String,
     pub mode: String,
     pub cinematic_id: i32,
@@ -117,6 +118,54 @@ pub struct Telemetry {
     pub max_lod_depth: u8,
     /// Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.
     pub zoom_progress: f64,
+}
+
+/// Speed of light in vacuum in km/s (`299_792_458 m/s`, exact SI definition).
+pub(crate) const LIGHT_SPEED_KM_S: f64 = 299_792.458;
+/// Exponential smoothing rate (s^-1) for telemetry velocity. Frame-rate independent via `1 - exp(-k * dt)`.
+const VELOCITY_SMOOTHING_RATE: f64 = 9.5;
+
+/// Convert AU/s to km/s using the authoritative [`scale::KM_PER_AU`] constant.
+pub(crate) fn au_per_second_to_km_s(au_per_second: f64) -> f64 {
+    au_per_second * scale::KM_PER_AU
+}
+
+/// Convert km/s to a fraction of the speed of light in vacuum.
+pub(crate) fn speed_km_s_to_c(speed_km_s: f64) -> f64 {
+    speed_km_s / LIGHT_SPEED_KM_S
+}
+
+/// Time-based exponential smoothing step (`1 - exp(-k * dt)`), independent of frame rate.
+fn smooth_speed(previous_km_s: f64, instantaneous_km_s: f64, dt: f64) -> f64 {
+    let alpha = 1.0 - (-VELOCITY_SMOOTHING_RATE * dt.max(0.0)).exp();
+    previous_km_s + (instantaneous_km_s - previous_km_s) * alpha
+}
+
+/// Concise HUD speed formatting. In galactic regimes fractions of `c` never round up to a floor of 1 c.
+fn format_speed_display(speed_km_s: f64, galactic_regime: bool) -> String {
+    if !speed_km_s.is_finite() || speed_km_s <= 0.0 {
+        return "0.0 km/s".to_string();
+    }
+    if galactic_regime {
+        let fraction_c = speed_km_s_to_c(speed_km_s);
+        if fraction_c >= 100.0 {
+            format!("{fraction_c:.0} c")
+        } else if fraction_c >= 10.0 {
+            format!("{fraction_c:.1} c")
+        } else if fraction_c >= 1.0 {
+            format!("{fraction_c:.2} c")
+        } else if fraction_c >= 0.01 {
+            format!("{fraction_c:.3} c")
+        } else if fraction_c >= 0.0001 {
+            format!("{fraction_c:.4} c")
+        } else {
+            format!("{fraction_c:.6} c")
+        }
+    } else if speed_km_s >= 1_000.0 {
+        format!("{:.1} Mm/s", speed_km_s / 1_000.0)
+    } else {
+        format!("{speed_km_s:.1} km/s")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +184,12 @@ struct WarpState {
     duration: f64,
     peak_alt: f64,
     switched: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SpeedSample {
+    reference: (usize, usize),
+    world_pos_au: DVec3,
 }
 
 /// Multi-scale `f64` camera controller + cinematic flyover director.
@@ -180,8 +235,8 @@ pub struct CameraController {
     pub cinematic_scene: CinematicScene,
     cinematic_time: f64,
     cinematic_caption: String,
-    prev_speed_km_s: f64,
-    last_cam_rel: DVec3,
+    camera_speed_km_s: f64,
+    last_speed_sample: Option<SpeedSample>,
 
     /// Stabilized cinema gimbal filter for buttery, wobble-free surface flyovers.
     gimbal_active: bool,
@@ -222,8 +277,8 @@ impl CameraController {
             cinematic_scene: CinematicScene::GrandOdyssey,
             cinematic_time: 0.0,
             cinematic_caption: "Sweeping across the 4-arm Spiral Galaxy".to_string(),
-            prev_speed_km_s: 0.0,
-            last_cam_rel: DVec3::new(0.0, 12_000.0, 24_000.0),
+            camera_speed_km_s: 0.0,
+            last_speed_sample: None,
             gimbal_active: false,
             gimbal_planet: (0, 1),
             gimbal_radius: 1.01,
@@ -237,6 +292,7 @@ impl CameraController {
     pub fn start_cinematic(&mut self, scene: CinematicScene) {
         self.mode = CameraMode::Cinematic;
         self.warp = None;
+        self.reset_velocity_estimator();
         self.cinematic_scene = scene;
         self.cinematic_time = 0.0;
         self.gimbal_active = false;
@@ -306,6 +362,7 @@ impl CameraController {
             self.roll = 0.0;
             self.mode = CameraMode::Manual;
             self.warp = None;
+            self.reset_velocity_estimator();
         }
     }
 
@@ -320,6 +377,7 @@ impl CameraController {
         let p_idx = planet_index.min(universe.systems[sys_idx].planets.len().saturating_sub(1));
 
         self.take_manual_control();
+        self.reset_velocity_estimator();
 
         let changing_system = sys_idx != self.system_index;
         let changing_planet = p_idx != self.planet_index;
@@ -434,19 +492,64 @@ impl CameraController {
             self.sim_time += dt * self.time_scale;
         }
 
-        self.last_cam_rel = self.cam_rel_planet;
-
         match self.mode {
             CameraMode::Manual => self.update_manual(dt, universe),
             CameraMode::Warp => self.update_warp(dt, universe),
             CameraMode::Cinematic => self.update_cinematic(dt, universe),
         }
 
-        // Smooth instantaneous speed estimate for telemetry HUD
-        let planet = &universe.systems[self.system_index].planets[self.planet_index];
-        let delta_r = (self.cam_rel_planet - self.last_cam_rel).length();
-        let inst_km_s = (delta_r * planet.radius_km) / dt.max(0.001);
-        self.prev_speed_km_s = self.prev_speed_km_s * 0.85 + inst_km_s * 0.15;
+        self.update_velocity_telemetry(dt, universe);
+    }
+
+    fn reset_velocity_estimator(&mut self) {
+        self.camera_speed_km_s = 0.0;
+        self.last_speed_sample = None;
+    }
+
+    /// Camera position in the rendered host-star system frame (AU), using the same trajectory as the
+    /// renderer/scale model: visual body positions (including moon visual-orbit framing) plus the
+    /// stylized visual camera-radius offset from [`ScaleSample::derive`]. This measures displayed
+    /// system-AU world motion; the non-isometric galaxy light-year handoff remains display-only.
+    fn camera_world_position_au(&self, universe: &GalaxyUniverse) -> DVec3 {
+        let sys = &universe.systems[self.system_index];
+        let planet = &sys.planets[self.planet_index];
+        let focused_pos_au = scale::visual_body_positions_au(sys, self.sim_time)
+            .get(self.planet_index)
+            .copied()
+            .unwrap_or(DVec3::ZERO);
+        ScaleSample::derive(
+            planet.radius_km,
+            focused_pos_au,
+            sys.galaxy_pos_ly,
+            self.cam_rel_planet,
+        )
+        .cam_pos_au
+    }
+
+    fn update_velocity_telemetry(&mut self, dt: f64, universe: &GalaxyUniverse) {
+        if self.paused {
+            // Simulation time is frozen; report zero rather than stale or camera-only motion.
+            self.reset_velocity_estimator();
+            return;
+        }
+
+        let reference = (self.system_index, self.planet_index);
+        let world_pos_au = self.camera_world_position_au(universe);
+        if let Some(previous) = self.last_speed_sample
+            && previous.reference == reference
+        {
+            let instantaneous_km_s =
+                au_per_second_to_km_s((world_pos_au - previous.world_pos_au).length() / dt);
+            self.camera_speed_km_s = smooth_speed(self.camera_speed_km_s, instantaneous_km_s, dt);
+        } else {
+            // First sample, reference switch (warp midpoint or cinematic cut), or resume from pause:
+            // discard cross-reference displacement instead of reporting a spurious speed spike.
+            self.camera_speed_km_s = 0.0;
+        }
+        self.last_speed_sample = Some(SpeedSample {
+            reference,
+            world_pos_au,
+        });
     }
 
     fn update_manual(&mut self, dt: f64, universe: &GalaxyUniverse) {
@@ -1142,13 +1245,10 @@ impl CameraController {
             }
         };
 
-        let speed_display = if sample.dist_from_star_au > 14.0 {
-            format!("{:.0} c", (self.prev_speed_km_s / 300.0).max(1.0))
-        } else if self.prev_speed_km_s >= 1_000.0 {
-            format!("{:.1} Mm/s", self.prev_speed_km_s / 1_000.0)
-        } else {
-            format!("{:.1} km/s", self.prev_speed_km_s)
-        };
+        let speed_display = format_speed_display(
+            self.camera_speed_km_s,
+            sample.regime == ScaleRegime::GalacticSector,
+        );
 
         let zoom_progress = scale::zoom_progress(sample.alt_radii);
 
@@ -1800,7 +1900,7 @@ mod tests {
         let sample = scale_sample(&galactic, universe);
         assert!((t.zoom_progress - scale::zoom_progress(sample.alt_radii)).abs() < 1e-12);
         assert!(t.zoom_progress > 0.96 && t.zoom_progress <= 1.0);
-        assert!(t.speed_display.ends_with('c'));
+        assert_eq!(t.speed_display, "0.0 km/s");
 
         let system = manual_camera(0, 1, 25.0);
         let t = system.telemetry(universe, 0, 0);
@@ -1839,19 +1939,16 @@ mod tests {
 
         // Speed unit thresholds.
         let mut speed = manual_camera(0, 1, 25.0);
-        speed.prev_speed_km_s = 500.0;
+        speed.camera_speed_km_s = 500.0;
         assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "500.0 km/s");
-        speed.prev_speed_km_s = 2_500.0;
+        speed.camera_speed_km_s = 2_500.0;
         assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "2.5 Mm/s");
-        speed.prev_speed_km_s = 100.0;
+        speed.camera_speed_km_s = 100.0;
         speed.alt_radii = 32_000.0;
         speed.cam_rel_planet = spherical_dir(0.35, 0.2) * 32_001.0;
-        assert!(
-            speed
-                .telemetry(universe, 0, 0)
-                .speed_display
-                .ends_with(" c")
-        );
+        assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "0.0003 c");
+        speed.camera_speed_km_s = 30.0;
+        assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "0.0001 c");
 
         // Warp and cinematic captions/ids.
         let mut warp = CameraController::new();
@@ -2023,6 +2120,203 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn velocity_conversions_and_formatting_are_physical() {
+        assert_eq!(scale::KM_PER_AU, 149_597_870.7);
+        assert_eq!(LIGHT_SPEED_KM_S, 299_792.458);
+        assert_eq!(au_per_second_to_km_s(1.0), scale::KM_PER_AU);
+        assert!((speed_km_s_to_c(30.0) - 30.0 / 299_792.458).abs() < 1e-15);
+
+        // 30 km/s is ~0.0001 c and must never be fabricated into 1 c.
+        let thirty_km_s = format_speed_display(30.0, true);
+        assert_eq!(thirty_km_s, "0.0001 c");
+        assert_ne!(thirty_km_s, "1 c");
+
+        assert_eq!(format_speed_display(0.0, true), "0.0 km/s");
+        assert_eq!(format_speed_display(0.0, false), "0.0 km/s");
+        assert_eq!(format_speed_display(-10.0, true), "0.0 km/s");
+        assert_eq!(format_speed_display(f64::NAN, true), "0.0 km/s");
+        assert_eq!(format_speed_display(f64::INFINITY, false), "0.0 km/s");
+        assert_eq!(format_speed_display(LIGHT_SPEED_KM_S, true), "1.00 c");
+        assert_eq!(format_speed_display(2.0 * LIGHT_SPEED_KM_S, true), "2.00 c");
+        assert_eq!(
+            format_speed_display(10.0 * LIGHT_SPEED_KM_S, true),
+            "10.0 c"
+        );
+        assert_eq!(
+            format_speed_display(100.0 * LIGHT_SPEED_KM_S, true),
+            "100 c"
+        );
+        assert_eq!(format_speed_display(500.0, false), "500.0 km/s");
+        assert_eq!(format_speed_display(2_500.0, false), "2.5 Mm/s");
+    }
+
+    #[test]
+    fn velocity_smoothing_is_time_based_and_frame_rate_independent() {
+        let dt = 1.0 / 60.0;
+        let alpha = 1.0 - (-VELOCITY_SMOOTHING_RATE * dt).exp();
+        let stepped = smooth_speed(10.0, 100.0, dt);
+        assert!((stepped - (10.0 + 90.0 * alpha)).abs() < 1e-12);
+
+        let mut at_60_hz = 0.0;
+        for _ in 0..60 {
+            at_60_hz = smooth_speed(at_60_hz, 100.0, 1.0 / 60.0);
+        }
+        let mut at_120_hz = 0.0;
+        for _ in 0..120 {
+            at_120_hz = smooth_speed(at_120_hz, 100.0, 1.0 / 120.0);
+        }
+        let mut at_30_hz = 0.0;
+        for _ in 0..30 {
+            at_30_hz = smooth_speed(at_30_hz, 100.0, 1.0 / 30.0);
+        }
+        assert!((at_60_hz - at_120_hz).abs() < 1e-9);
+        assert!((at_60_hz - at_30_hz).abs() < 1e-9);
+        let expected_one_second = 100.0 * (1.0 - (-VELOCITY_SMOOTHING_RATE).exp());
+        assert!((at_60_hz - expected_one_second).abs() < 1e-9);
+    }
+
+    #[test]
+    fn velocity_uses_world_displacement_and_resets_on_reference_change() {
+        let universe = test_universe();
+        let system = &universe.systems[0];
+        let planet = &system.planets[1];
+
+        let mut position_cam = manual_camera(0, 1, 2.0);
+        position_cam.sim_time = 10.0;
+        position_cam.cam_rel_planet = DVec3::new(0.0, 2.0, 0.0);
+        let body_positions = scale::visual_body_positions_au(system, 10.0);
+        let visual_radius_au = scale::planet_visual_radius_au(planet.radius_km);
+        let expected_pos = body_positions[1] + DVec3::new(0.0, 2.0, 0.0) * visual_radius_au;
+        assert!((position_cam.camera_world_position_au(universe) - expected_pos).length() < 1e-12);
+
+        // The camera world position matches the renderer's shared ScaleSample trajectory, including
+        // stylized visual radii and visual-orbit framing for tight moons such as Titanis.
+        for planet_index in [1usize, 5usize] {
+            let system = &universe.systems[0];
+            let planet = &system.planets[planet_index];
+            let mut render_pose = manual_camera(0, planet_index, 2.0);
+            render_pose.sim_time = 12.0;
+            render_pose.cam_rel_planet = spherical_dir(0.6, -0.25) * 2.75;
+            let visual_positions = scale::visual_body_positions_au(system, render_pose.sim_time);
+            let renderer_sample = ScaleSample::derive(
+                planet.radius_km,
+                visual_positions[planet_index],
+                system.galaxy_pos_ly,
+                render_pose.cam_rel_planet,
+            );
+            assert!(
+                (render_pose.camera_world_position_au(universe) - renderer_sample.cam_pos_au)
+                    .length()
+                    < 1e-12,
+                "velocity sample frame must match renderer camera position for body {planet_index}"
+            );
+            if planet_index == 5 {
+                assert!(
+                    (visual_positions[5] - system.body_position_au(5, render_pose.sim_time))
+                        .length()
+                        > 1e-6,
+                    "Titanis uses the documented moon visual-orbit framing"
+                );
+            }
+        }
+
+        // With a frozen orbit, local camera motion still produces real speed from consecutive samples.
+        let mut c = manual_camera(0, 1, 25.0);
+        c.time_scale = 0.0;
+        c.target_yaw = c.yaw + 0.4;
+        c.update(0.05, universe);
+        assert_eq!(c.camera_speed_km_s, 0.0, "first sample primes estimator");
+        c.update(0.05, universe);
+        assert!(c.camera_speed_km_s > 0.0);
+
+        // Switching the focused body (warp midpoint / cinematic cut) discards cross-reference displacement.
+        c.planet_index = 3;
+        c.alt_radii = 25.0;
+        c.target_alt_radii = 25.0;
+        c.cam_rel_planet = spherical_dir(0.35, 0.2) * 26.0;
+        c.apply_spherical_pose(spherical_dir(0.35, 0.2), 26.0, 0.0, 0.0);
+        c.update(0.05, universe);
+        assert_eq!(
+            c.camera_speed_km_s, 0.0,
+            "reference switch must reset the estimator instead of spiking"
+        );
+        assert_eq!(c.telemetry(universe, 0, 0).speed_display, "0.0 km/s");
+        c.update(0.05, universe);
+        assert!(c.camera_speed_km_s.is_finite());
+    }
+
+    #[test]
+    fn velocity_includes_orbital_motion_in_world_space() {
+        let universe = test_universe();
+        let mut c = manual_camera(0, 1, 2.0);
+        c.time_scale = 1.0;
+        c.update(0.05, universe);
+        let pos_a = c.camera_world_position_au(universe);
+        let dt = 0.05;
+        c.update(dt, universe);
+        let pos_b = c.camera_world_position_au(universe);
+        let instant_km_s = au_per_second_to_km_s((pos_b - pos_a).length() / dt);
+        let alpha = 1.0 - (-VELOCITY_SMOOTHING_RATE * dt).exp();
+        assert!(instant_km_s > 0.0);
+        assert!(
+            (c.camera_speed_km_s - instant_km_s * alpha).abs()
+                <= instant_km_s * alpha * 1e-6 + 1e-6
+        );
+    }
+
+    #[test]
+    fn warp_midpoint_resets_speed_without_spike() {
+        let universe = test_universe();
+        let mut c = manual_camera(0, 1, 50.0);
+        c.time_scale = 0.0;
+        c.warp_to(1, 0, 10.0, universe);
+        assert_eq!(c.camera_speed_km_s, 0.0);
+        assert!(c.last_speed_sample.is_none());
+
+        let mut switched_speed = None;
+        for _ in 0..120 {
+            let before = (c.system_index, c.planet_index);
+            c.update(0.05, universe);
+            let after = (c.system_index, c.planet_index);
+            assert!(c.camera_speed_km_s.is_finite());
+            if after != before {
+                switched_speed = Some(c.camera_speed_km_s);
+            }
+        }
+        assert_eq!(
+            switched_speed,
+            Some(0.0),
+            "warp midpoint reference switch must reset instead of spiking"
+        );
+    }
+
+    #[test]
+    fn paused_camera_reports_zero_speed_and_resets_on_resume() {
+        let universe = test_universe();
+        let mut c = manual_camera(0, 1, 25.0);
+        c.time_scale = 1.0;
+        c.target_yaw = c.yaw + 0.5;
+        c.update(0.05, universe);
+        c.update(0.05, universe);
+        assert!(c.camera_speed_km_s > 0.0);
+
+        c.paused = true;
+        for _ in 0..3 {
+            c.update(0.05, universe);
+            assert_eq!(c.camera_speed_km_s, 0.0);
+            assert_eq!(c.telemetry(universe, 0, 0).speed_display, "0.0 km/s");
+        }
+
+        // Resume: discard the paused gap, then resume measuring real displacement.
+        c.paused = false;
+        c.update(0.05, universe);
+        assert_eq!(c.camera_speed_km_s, 0.0);
+        c.update(0.05, universe);
+        assert!(c.camera_speed_km_s > 0.0);
+        assert!(c.camera_speed_km_s.is_finite());
     }
 
     #[test]
