@@ -1,0 +1,88 @@
+# Contributing
+
+Thanks for helping improve AETHER. This guide describes the local checks, test layout, and CI gates that every pull request must pass.
+
+## Prerequisites
+
+- Rust stable with the `wasm32-unknown-unknown` target, `rustfmt`, and `clippy`
+- [`wasm-pack`](https://rustwasm.github.io/wasm-pack/)
+- Node.js 22+ (CI uses Node.js 24)
+
+```bash
+rustup target add wasm32-unknown-unknown
+rustup component add rustfmt clippy
+cargo install wasm-pack
+npm ci
+npm run wasm:build
+```
+
+To run browser smoke tests locally, install Playwright's Chromium once:
+
+```bash
+npx playwright install --with-deps chromium
+```
+
+## Commands
+
+| Command | What it checks |
+| --- | --- |
+| `npm run wasm:build` | Builds the optimized Rust/WASM package into `src/wasm-pkg/` (required before TypeScript tests/builds). |
+| `npm run check` | TypeScript typecheck (`tsc --noEmit`), `oxlint`, and `oxfmt --check`. |
+| `npm run test:rust` | Rust unit tests (`cargo test --workspace`). |
+| `npm run test:unit` | TypeScript unit tests via Vitest + happy-dom (`vitest run`). |
+| `npm run test:unit:watch` | Vitest watch mode for local TDD. |
+| `npm run build:web` | Typechecks and builds the production Vite bundle into `dist/`. Requires `npm run wasm:build` first. |
+| `npm run test:e2e` | Playwright browser smoke test against the built app served by `vite preview` on port 4173. Run `npm run wasm:build && npm run build:web` first (or `npm run build`). |
+| `npm run build` | Full pipeline: optimized WASM build, TypeScript typecheck, and production Vite build. |
+
+Rust formatting and linting match the CI gate:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+npm run test:rust
+```
+
+Unit tests, formatting, and checks:
+
+```bash
+npm run format
+npm run check
+npm run test:unit
+```
+
+Browser smoke test:
+
+```bash
+npm run wasm:build
+npm run build:web
+npm run test:e2e
+```
+
+## Test locations and coverage
+
+- `crates/galaxy-sim/src/*.rs` (`#[cfg(test)]` modules)
+  - `math.rs`: SplitMix64 PRNG determinism/ranges/Gaussian moments, interpolation helpers, Perlin/fBm/ridged/crater noise bounds, spectral colors.
+  - `universe.rs`: deterministic galaxy generation, population and coordinate bounds, system/planet catalog summaries, orbit and moon positioning, hex colors.
+  - `terrain.rs`: procedural terrain finiteness/bounds/determinism across all archetypes, ocean radius clamping, cube-sphere face seams, quadtree split/merge hysteresis and max-depth behavior, node partitioning.
+  - `renderer.rs`: pure visual radius and planet rotation matrix helpers.
+  - `camera.rs`: scene catalog, cinematic targets, manual control handoff, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, cinematic pose validity, telemetry regimes/unit formatting and zoom progress.
+- `tests/unit/*.test.ts`
+  - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, resize handling, dispose cleanup, key-bit mapping, shortcut guards, pointer drag/pinch/wheel input.
+  - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, shortcuts, toolbar buttons, sliders, atlas warps, and scene launch controls.
+  - `polyfills.test.ts`: conditional popover/invoker polyfill loading and toolbar focusgroup fallback (keyboard navigation, orientation, RTL).
+- `tests/e2e/smoke.spec.ts`
+  - Headless Chromium with WebGL2: loads the production bundle, verifies the canvas draws non-blank pixels with no console/page errors, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.
+
+## CI gates
+
+- `.github/workflows/ci.yml` runs on every branch `push` and `pull_request`. It is also a reusable workflow (`workflow_call`) invoked by `.github/workflows/deploy.yml` before the GitHub Pages deployment build.
+- CI runs Rust formatting, `clippy -D warnings`, Rust tests, the WASM build, `npm run check`, TypeScript unit tests, the production Vite build, and the Chromium browser smoke test.
+- The smoke test fails on uncaught page errors, console errors, failed requests, missing/lost WebGL2 contexts, or a blank canvas frame.
+- Playwright reports and test results are uploaded as workflow artifacts when a browser test fails.
+
+## Notes on test behavior
+
+- Unit tests use deterministic fake clocks, animation-frame queues, `ResizeObserver` stubs, and mocked WASM bindings; no network access is required.
+- The browser smoke test intercepts external font requests so it does not depend on network access to Google Fonts.
+- Some behavior around repeated keydown events, disposal of canvas-level listeners, and client hardening is intentionally tracked in follow-up issues; tests encode the current behavior without expanding the scope of this test work.

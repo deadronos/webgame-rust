@@ -11,20 +11,28 @@
     "build:web": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src vite.config.ts",
-    "lint:fix": "oxlint --fix src vite.config.ts",
-    "format": "oxfmt src index.html vite.config.ts package.json tsconfig.json",
-    "format:check": "oxfmt --check src index.html vite.config.ts package.json tsconfig.json",
-    "check": "npm run typecheck && npm run lint && npm run format:check"
+    "lint": "oxlint src tests vite.config.ts vitest.config.ts playwright.config.ts",
+    "lint:fix": "oxlint --fix src tests vite.config.ts vitest.config.ts playwright.config.ts",
+    "format": "oxfmt src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
+    "format:check": "oxfmt --check src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
+    "check": "npm run typecheck && npm run lint && npm run format:check",
+    "test:rust": "cargo test --workspace",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@oddbird/popover-polyfill": "^0.6.1",
     "invokers-polyfill": "^0.5.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
+    "happy-dom": "^21.0.4",
     "oxfmt": "^0.84.0",
     "oxlint": "^1.99.0",
     "typescript": "^7.1.2",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

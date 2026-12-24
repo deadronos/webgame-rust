@@ -122,10 +122,25 @@ pub fn noise3d(p: DVec3, seed: u64) -> f64 {
     let g000 = grad3(hash_coords(ix, iy, iz, seed), dx, dy, dz);
     let g100 = grad3(hash_coords(ix + 1, iy, iz, seed), dx - 1.0, dy, dz);
     let g010 = grad3(hash_coords(ix, iy + 1, iz, seed), dx, dy - 1.0, dz);
-    let g110 = grad3(hash_coords(ix + 1, iy + 1, iz, seed), dx - 1.0, dy - 1.0, dz);
+    let g110 = grad3(
+        hash_coords(ix + 1, iy + 1, iz, seed),
+        dx - 1.0,
+        dy - 1.0,
+        dz,
+    );
     let g001 = grad3(hash_coords(ix, iy, iz + 1, seed), dx, dy, dz - 1.0);
-    let g101 = grad3(hash_coords(ix + 1, iy, iz + 1, seed), dx - 1.0, dy, dz - 1.0);
-    let g011 = grad3(hash_coords(ix, iy + 1, iz + 1, seed), dx, dy - 1.0, dz - 1.0);
+    let g101 = grad3(
+        hash_coords(ix + 1, iy, iz + 1, seed),
+        dx - 1.0,
+        dy,
+        dz - 1.0,
+    );
+    let g011 = grad3(
+        hash_coords(ix, iy + 1, iz + 1, seed),
+        dx,
+        dy - 1.0,
+        dz - 1.0,
+    );
     let g111 = grad3(
         hash_coords(ix + 1, iy + 1, iz + 1, seed),
         dx - 1.0,
@@ -267,5 +282,163 @@ pub fn spectral_color(temp_norm: f32) -> [f32; 3] {
     } else {
         let k = (t - 0.80) / 0.20;
         [1.0, 0.68 - 0.30 * k, 0.38 - 0.20 * k]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_close(actual: f64, expected: f64, eps: f64) {
+        assert!(
+            (actual - expected).abs() <= eps,
+            "expected {actual} to be within {eps} of {expected}"
+        );
+    }
+
+    #[test]
+    fn rng_is_deterministic_for_a_given_seed() {
+        let mut a = Rng::new(0xDEAD_BEEF);
+        let mut b = Rng::new(0xDEAD_BEEF);
+        for _ in 0..64 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+
+        let mut c = Rng::new(0xDEAD_BEEF);
+        let mut d = Rng::new(0xCAFE_BABE);
+        assert_ne!(c.next_u64(), d.next_u64());
+    }
+
+    #[test]
+    fn rng_float_ranges_stay_within_bounds() {
+        let mut rng = Rng::new(42);
+        for _ in 0..500 {
+            let u = rng.next_f64();
+            assert!((0.0..1.0).contains(&u), "next_f64 out of range: {u}");
+            let f = rng.next_f32();
+            assert!((0.0..=1.0).contains(&f), "next_f32 out of range: {f}");
+            let r = rng.range_f64(-2.5, 4.5);
+            assert!((-2.5..=4.5).contains(&r), "range_f64 out of range: {r}");
+            let rf = rng.range_f32(10.0, 20.0);
+            assert!((10.0..=20.0).contains(&rf), "range_f32 out of range: {rf}");
+        }
+    }
+
+    #[test]
+    fn rng_gaussian_has_unit_like_moments() {
+        let mut rng = Rng::new(12345);
+        let samples: Vec<f64> = (0..20_000).map(|_| rng.next_gaussian()).collect();
+        assert!(samples.iter().all(|v| v.is_finite()));
+        let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+        let variance =
+            samples.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / samples.len() as f64;
+        assert!(mean.abs() < 0.05, "unexpected gaussian mean {mean}");
+        assert!(
+            (0.85..1.15).contains(&variance),
+            "unexpected gaussian variance {variance}"
+        );
+    }
+
+    #[test]
+    fn interpolation_helpers_clamp_and_interpolate() {
+        assert_close(smoothstep(0.0, 1.0, -1.0), 0.0, 1e-12);
+        assert_close(smoothstep(0.0, 1.0, 0.0), 0.0, 1e-12);
+        assert_close(smoothstep(0.0, 1.0, 0.5), 0.5, 1e-12);
+        assert_close(smoothstep(0.0, 1.0, 1.0), 1.0, 1e-12);
+        assert_close(smoothstep(0.0, 1.0, 2.0), 1.0, 1e-12);
+        // Descending edges are used for biome masks: smoothstep(0.28, 0.02, x).
+        assert_close(smoothstep(0.28, 0.02, 0.28), 0.0, 1e-12);
+        assert_close(smoothstep(0.28, 0.02, 0.02), 1.0, 1e-12);
+
+        assert_close(lerp(-4.0, 6.0, 0.0), -4.0, 1e-12);
+        assert_close(lerp(-4.0, 6.0, 0.25), -1.5, 1e-12);
+        assert_close(lerp(-4.0, 6.0, 1.0), 6.0, 1e-12);
+    }
+
+    #[test]
+    fn noise3d_is_deterministic_finite_and_continuous() {
+        let p = DVec3::new(1.25, -3.75, 8.5);
+        assert_eq!(noise3d(p, 7), noise3d(p, 7));
+        assert_ne!(noise3d(p, 7), noise3d(p, 8));
+
+        let mut rng = Rng::new(99);
+        for _ in 0..1000 {
+            let q = DVec3::new(
+                rng.range_f64(-50.0, 50.0),
+                rng.range_f64(-50.0, 50.0),
+                rng.range_f64(-50.0, 50.0),
+            );
+            let n = noise3d(q, 2026);
+            assert!(n.is_finite());
+            assert!(n.abs() <= 1.05, "noise3d exceeded expected range: {n}");
+        }
+
+        // A tiny step must only produce a tiny change in the field.
+        let a = noise3d(p, 7);
+        let b = noise3d(p + DVec3::new(1e-4, 0.0, 0.0), 7);
+        assert!((a - b).abs() < 1e-3, "noise discontinuity: {a} vs {b}");
+    }
+
+    #[test]
+    fn fractal_noise_stays_within_documented_bounds() {
+        let p = DVec3::new(0.7, -1.3, 2.1);
+        assert_eq!(fbm3d(p, 3, 0, 2.0, 0.5), 0.0);
+        assert_eq!(ridged_fbm3d(p, 3, 0, 2.0, 0.5), 0.0);
+
+        let mut rng = Rng::new(777);
+        for _ in 0..300 {
+            let q = DVec3::new(
+                rng.range_f64(-20.0, 20.0),
+                rng.range_f64(-20.0, 20.0),
+                rng.range_f64(-20.0, 20.0),
+            );
+            let fbm = fbm3d(q, 17, 5, 2.0, 0.5);
+            assert!(fbm.is_finite());
+            assert!(fbm.abs() <= 1.0 + 1e-9, "fbm out of bounds: {fbm}");
+
+            let ridged = ridged_fbm3d(q, 17, 5, 2.0, 0.5);
+            assert!(ridged.is_finite());
+            assert!(
+                (0.0..=1.0).contains(&ridged),
+                "ridged out of bounds: {ridged}"
+            );
+
+            let crater = crater_field(q, 17, 4.5);
+            assert!(crater.is_finite());
+            assert!(
+                (-1.0..=0.5).contains(&crater),
+                "crater field out of bounds: {crater}"
+            );
+        }
+    }
+
+    #[test]
+    fn crater_field_is_deterministic_and_location_dependent() {
+        let p = DVec3::new(1.2, 2.3, -0.4);
+        assert_eq!(crater_field(p, 55, 3.2), crater_field(p, 55, 3.2));
+        let samples: Vec<f64> = (0..64)
+            .map(|i| crater_field(p + DVec3::splat(i as f64 * 0.37), 55, 3.2))
+            .collect();
+        assert!(
+            samples.iter().any(|v| v.abs() > 1e-6),
+            "crater field should not be identically zero over a region"
+        );
+    }
+
+    #[test]
+    fn spectral_color_spans_supported_range() {
+        for i in 0..=100 {
+            let t = i as f32 / 100.0;
+            let c = spectral_color(t);
+            assert!(c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+        }
+        let blue = spectral_color(0.0);
+        assert_eq!(blue, [0.62, 0.78, 1.0]);
+        let crimson = spectral_color(1.0);
+        assert_close(crimson[0] as f64, 1.0, 1e-6);
+        assert_close(crimson[1] as f64, 0.38, 1e-6);
+        assert_close(crimson[2] as f64, 0.18, 1e-6);
+        assert_eq!(spectral_color(-5.0), spectral_color(0.0));
+        assert_eq!(spectral_color(5.0), spectral_color(1.0));
     }
 }

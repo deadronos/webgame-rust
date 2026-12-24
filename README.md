@@ -35,7 +35,12 @@ npm run dev
 - `npm run wasm:build` — Compile `crates/galaxy-sim` to optimized WebAssembly (`src/wasm-pkg/`)
 - `npm run dev` — Start Vite dev server
 - `npm run check` — Run TypeScript 7 (`tsc --noEmit`), `oxlint`, and `oxfmt --check`
+- `npm run test:rust` — Run Rust unit tests (`cargo test --workspace`)
+- `npm run test:unit` — Run TypeScript/Vitest unit tests
+- `npm run test:e2e` — Run the Playwright Chromium smoke test against the built app
 - `npm run build` — Full Rust WASM + TypeScript 7 + Vite production build
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full test layout and CI gate commands.
 
 ## Controls
 

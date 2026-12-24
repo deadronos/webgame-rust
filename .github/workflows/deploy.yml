@@ -16,8 +16,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    name: CI Checks
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build Rust/WASM & Vite Bundle
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
