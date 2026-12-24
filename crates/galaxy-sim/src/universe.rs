@@ -1733,4 +1733,67 @@ mod tests {
         assert_eq!(rgb_to_hex([2.0, -1.0, 0.5]), "#ff0080");
         assert_eq!(rgb_to_hex([0.1, 0.2, 0.3]), "#1a334d");
     }
+
+    #[test]
+    fn authored_rates_share_the_world_time_wrap_grid() {
+        let universe = test_universe();
+        let rate_grid = crate::camera::SIM_RATE_GRID;
+        let wrap = crate::camera::SIM_TIME_WRAP_SECONDS;
+        let expected_wrap = std::f64::consts::TAU / rate_grid;
+        assert!((wrap - expected_wrap).abs() < 1e-12);
+
+        for sys in &universe.systems {
+            for planet in &sys.planets {
+                for (label, rate) in [
+                    ("mean_motion", planet.orbit.mean_motion_rad_per_s),
+                    ("rotation_speed", planet.rotation_speed),
+                ] {
+                    assert!(rate > 0.0, "{} {label} must be positive", planet.name);
+                    let cycles = rate * wrap / std::f64::consts::TAU;
+                    assert!(
+                        (cycles - cycles.round()).abs() < 1e-9,
+                        "{} {label}={rate} is off the {rate_grid} rad/s wrap grid",
+                        planet.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orbital_and_visual_positions_wrap_continuously() {
+        let universe = test_universe();
+        let wrap = crate::camera::SIM_TIME_WRAP_SECONDS;
+        let eps = 1e-9;
+        for sys in &universe.systems {
+            let before_physical = sys.body_positions_au(wrap - eps);
+            let after_physical = sys.body_positions_au(eps);
+            let before_visual = crate::scale::visual_body_positions_au(sys, wrap - eps);
+            let after_visual = crate::scale::visual_body_positions_au(sys, eps);
+            for idx in 0..sys.planets.len() {
+                assert!(
+                    (before_physical[idx] - after_physical[idx]).length() < 1e-9,
+                    "{} physical orbit phase jumped across wrap",
+                    sys.planets[idx].name
+                );
+                assert!(
+                    (before_visual[idx] - after_visual[idx]).length() < 1e-9,
+                    "{} visual orbit phase jumped across wrap",
+                    sys.planets[idx].name
+                );
+                let rot_before =
+                    crate::renderer::planet_rotation_mat3_d(&sys.planets[idx], wrap - eps);
+                let rot_after = crate::renderer::planet_rotation_mat3_d(&sys.planets[idx], eps);
+                for col in 0..3 {
+                    for row in 0..3 {
+                        assert!(
+                            (rot_before.col(col)[row] - rot_after.col(col)[row]).abs() < 1e-9,
+                            "{} rotation phase jumped across wrap",
+                            sys.planets[idx].name
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -63,14 +63,14 @@ npm run test:e2e
 
 - `crates/galaxy-sim/src/*.rs` (`#[cfg(test)]` modules)
   - `math.rs`: SplitMix64 PRNG determinism/ranges/Gaussian moments, interpolation helpers, Perlin/fBm/ridged/crater noise bounds, spectral colors.
-  - `universe.rs`: deterministic galaxy generation, population and coordinate bounds, system/planet catalog summaries, orbit and moon positioning, hex colors.
+  - `universe.rs`: deterministic galaxy generation, population and coordinate bounds, system/planet catalog summaries, orbit and moon positioning, world-time wrap rate grid, hex colors.
   - `terrain.rs`: procedural terrain finiteness/bounds/determinism across all archetypes, ocean radius clamping, cube-sphere face seams, quadtree split/merge hysteresis and max-depth behavior, node partitioning.
-  - `scale.rs`: unit-frame conversions, physical vs. stylized visual radii, zoom clamps/progress monotonicity, preset regime reachability, documented system/galaxy handoff weights and continuity, README 120,000 ly reachability for every body, and render/telemetry scale-path parity.
+  - `scale.rs`: unit-frame conversions, physical vs. stylized visual radii, zoom clamps/progress monotonicity, preset regime reachability, documented system/galaxy handoff weights and continuity, README 120,000 ly reachability for every body, visual-orbit framing, and render/telemetry scale-path parity.
   - `renderer.rs`: planet rotation matrix helpers and scale-model visual radius regression checks.
-  - `camera.rs`: scene catalog, cinematic targets, manual control handoff, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, cinematic pose validity, telemetry regimes/unit formatting, zoom progress, and render-frame scale parity.
+  - `camera.rs`: scene catalog, cinematic targets, manual control handoff, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, deterministic cinematic pose validity, telemetry regimes/unit formatting, zoom progress, render-frame scale parity, world-space velocity estimator/reset/smoothing, pause/time-scale clock scoping, bounded delta/stepping determinism, and orbit/rotation/ornament wrap continuity.
 - `tests/unit/*.test.ts`
-  - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, resize handling, dispose cleanup, key-bit mapping, shortcut guards, pointer drag/pinch/wheel input.
-  - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, shortcuts, toolbar buttons, sliders, atlas warps, and scene launch controls.
+  - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, shared wall-delta clamp/zero-delta/tab-visibility timestamp reset, resize handling, dispose cleanup, key-bit mapping, shortcut guards, pointer drag/pinch/wheel input.
+  - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, shortcuts, toolbar buttons, world-time copy/sliders, atlas warps, and scene launch controls.
   - `polyfills.test.ts`: conditional popover/invoker polyfill loading and toolbar focusgroup fallback (keyboard navigation, orientation, RTL).
 - `tests/e2e/smoke.spec.ts`
   - Headless Chromium with WebGL2: loads the production bundle, verifies the canvas draws non-blank pixels with no console/page errors, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.

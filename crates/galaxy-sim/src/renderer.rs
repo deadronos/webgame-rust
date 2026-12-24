@@ -19,8 +19,10 @@ use crate::universe::{
 pub struct RenderFrame {
     pub width: i32,
     pub height: i32,
+    /// World/simulation clock (wrapped, pause/time-scale aware): world geometry and world shaders.
     pub sim_time: f64,
-    pub real_time: f64,
+    /// Visual/ornament clock (wrapped wall time): decorative starfield/galaxy twinkle only.
+    pub visual_time: f64,
     pub system_index: usize,
     pub planet_index: usize,
     /// Camera position in planet-local normalized radii (`1.0` = focused planet radius), in world (unrotated) axes.
@@ -713,8 +715,9 @@ impl Renderer {
                 .set_mat4(&self.gl, "uViewProjNoTrans", &vp_sky);
             self.prog_sky_star
                 .set_f32(&self.gl, "uAlpha", sky_star_alpha);
+            // Ornament clock: decorative sky-star twinkle continues while world time is paused.
             self.prog_sky_star
-                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                .set_f32(&self.gl, "uTime", frame.visual_time as f32);
             self.gl.bind_vertex_array(Some(&self.sky_star_mesh.vao));
             self.gl.draw_arrays(Gl::POINTS, 0, self.sky_star_mesh.count);
         }
@@ -757,8 +760,9 @@ impl Renderer {
             );
             self.prog_galaxy_star
                 .set_f32(&self.gl, "uAlpha", galaxy_alpha);
+            // Ornament clock: decorative galaxy-star twinkle continues while world time is paused.
             self.prog_galaxy_star
-                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                .set_f32(&self.gl, "uTime", frame.visual_time as f32);
             self.gl.bind_vertex_array(Some(&self.galaxy_star_mesh.vao));
             self.gl
                 .draw_arrays(Gl::POINTS, 0, self.galaxy_star_mesh.count);
@@ -844,8 +848,9 @@ impl Renderer {
                 "uStarColor",
                 Vec3::from_array(system.star_color),
             );
+            // World clock: stellar plasma is part of the simulated world (freezes on pause/scales).
             self.prog_star_surface
-                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                .set_f32(&self.gl, "uTime", frame.sim_time as f32);
             self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
             self.gl.draw_elements_with_i32(
                 Gl::TRIANGLES,
@@ -896,8 +901,9 @@ impl Renderer {
             self.prog_corona.set_f32(&self.gl, "uSize", corona_size);
             self.prog_corona
                 .set_vec3(&self.gl, "uStarColor", Vec3::from_array(system.star_color));
+            // World clock: solar corona is part of the simulated world (freezes on pause/scales).
             self.prog_corona
-                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                .set_f32(&self.gl, "uTime", frame.sim_time as f32);
             self.prog_corona.set_f32(
                 &self.gl,
                 "uIntensity",
@@ -977,8 +983,9 @@ impl Renderer {
                 "uArchetype",
                 focused_planet.archetype.code() as i32,
             );
+            // World clock: ocean waves, lava pulses and bioluminescence freeze on pause/scales.
             self.prog_terrain
-                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                .set_f32(&self.gl, "uTime", frame.sim_time as f32);
             self.prog_terrain.set_f32(
                 &self.gl,
                 "uHasOcean",
@@ -1107,8 +1114,9 @@ impl Renderer {
                         .set_f32(&self.gl, "uCoverage", focused_planet.cloud_coverage);
                     self.prog_cloud
                         .set_f32(&self.gl, "uOpacityScale", cloud_fade);
+                    // World clock: cloud deck rotation freezes on pause/scales.
                     self.prog_cloud
-                        .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                        .set_f32(&self.gl, "uTime", frame.sim_time as f32);
                     self.prog_cloud.set_f32(
                         &self.gl,
                         "uSeed",
@@ -1294,8 +1302,9 @@ impl Renderer {
         );
         self.prog_distant_planet
             .set_i32(&self.gl, "uArchetype", p.archetype.code() as i32);
+        // World clock: gas-giant band drift freezes on pause/scales.
         self.prog_distant_planet
-            .set_f32(&self.gl, "uTime", frame.real_time as f32);
+            .set_f32(&self.gl, "uTime", frame.sim_time as f32);
         self.prog_distant_planet
             .set_f32(&self.gl, "uSeed", (p.seed % 10000) as f32);
 

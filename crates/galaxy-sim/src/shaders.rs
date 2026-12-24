@@ -5,6 +5,15 @@
 /// - Distant planets, gas giants, clouds, planetary rings (with eclipse shadow)
 /// - Adaptive f64-precision quadtree planetary terrain (all 7 archetypes + oceans + cities + lava + aerial haze)
 /// - HDR Bloom bright-pass, separable Gaussian blur, and ACES Filmic composite
+///
+/// Clock contract:
+/// - `uTime` in world shaders (star plasma/corona, terrain ocean/lava/biolum, clouds, gas giants)
+///   is the wrapped simulation clock. It freezes while paused and scales with world time scale.
+/// - `uTime` in decorative twinkle shaders (galaxy stars, sky stars) is the wrapped ornament clock.
+///   It always advances with wall time.
+/// - Both clocks wrap at periods that preserve the phase of every authored rate in these shaders
+///   (world: 2π/0.0005 s; ornament: 2π/0.1 s), and all time-varying noise offsets are periodic
+///   functions of `uTime` so wrapping never creates a visual discontinuity.
 pub const GALAXY_STAR_VS: &str = r#"#version 300 es
 precision highp float;
 
@@ -371,7 +380,7 @@ float fbm(vec3 p) {
     float a = 0.5;
     for (int i = 0; i < 5; i++) {
         v += a * noise3(p);
-        p = p * 2.15 + vec3(0.4, -0.3, 0.2) * uTime * 0.25;
+        p = p * 2.15 + vec3(0.4, -0.3, 0.2) * (0.35 + 0.35 * sin(uTime * 0.25));
         a *= 0.5;
     }
     return v;
@@ -381,7 +390,8 @@ void main() {
     vec3 viewDir = normalize(-vWorldRel);
     float ndotv = clamp(dot(normalize(vLocalDir), viewDir), 0.0, 1.0);
 
-    vec3 p = normalize(vLocalDir) * 4.5 + vec3(uTime * 0.06, -uTime * 0.04, uTime * 0.05);
+    vec3 p = normalize(vLocalDir) * 4.5
+        + 0.35 * vec3(sin(uTime * 0.06), -sin(uTime * 0.04), sin(uTime * 0.05));
     float granules = fbm(p + fbm(p * 1.6) * 0.8);
     float spots = smoothstep(0.28, 0.65, granules);
 
@@ -637,9 +647,11 @@ void main() {
         float depth = clamp(-vElevation * 4.5, 0.0, 1.0);
         albedo = mix(uOceanShallow, uOceanDeep, pow(depth, 0.58));
 
-        // Perturb water normal with animated multi-scale ripples
-        vec3 wp1 = vUnitDir * 280.0 + vec3(uTime * 0.35, uTime * 0.18, -uTime * 0.26);
-        vec3 wp2 = vUnitDir * 720.0 + vec3(-uTime * 0.55, uTime * 0.42, uTime * 0.31);
+        // Perturb water normal with animated multi-scale ripples (periodic world-clock motion)
+        vec3 wp1 = vUnitDir * 280.0
+            + 2.5 * vec3(sin(uTime * 0.35), sin(uTime * 0.18), -sin(uTime * 0.26));
+        vec3 wp2 = vUnitDir * 720.0
+            + 2.0 * vec3(-sin(uTime * 0.55), sin(uTime * 0.42), sin(uTime * 0.31));
         float wA = noise3(wp1) - 0.5;
         float wB = noise3(wp2) - 0.5;
         vec3 tangent = normalize(cross(sphereUpWorld, vec3(0.0, 1.0, 0.01)));
@@ -684,7 +696,8 @@ void main() {
             float pulse = 0.84 + 0.16 * sin(uTime * 2.1 + micro1 * 14.0);
             float lavaMask = smoothstep(0.28, 0.04, vElevation) + vBiome * smoothstep(0.42, 0.10, vElevation) * 0.75;
             lavaMask = clamp(lavaMask, 0.0, 1.0);
-            float crust = smoothstep(0.20, 0.68, fbmMicro(vUnitDir * 130.0 + vec3(uTime * 0.04)));
+            vec3 lavaDrift = 1.5 * vec3(sin(uTime * 0.04), cos(uTime * 0.04), sin(uTime * 0.04));
+            float crust = smoothstep(0.20, 0.68, fbmMicro(vUnitDir * 130.0 + lavaDrift));
             vec3 magmaCol = mix(vec3(1.6, 0.18, 0.02), vec3(3.4, 1.75, 0.32), crust * pulse);
             emissive += magmaCol * lavaMask * 2.1;
             roughness = mix(0.85, 0.28, lavaMask);
@@ -896,7 +909,12 @@ void main() {
     if (uArchetype == 5) {
         // Swirling banded Gas Giant with zonal jetstreams & Great Storm vortices
         float lat = d.y;
-        float swirl = fbm(vec3(d.x * 3.5 + uTime * 0.015, d.y * 9.0, d.z * 3.5 - uTime * 0.012));
+        float bandSpin = uTime * 0.015;
+        float cs = cos(bandSpin);
+        float sn = sin(bandSpin);
+        vec3 dRot = vec3(d.x * cs - d.z * sn, d.y, d.x * sn + d.z * cs);
+        vec3 bandDrift = 0.18 * vec3(sin(uTime * 0.015), 0.0, cos(uTime * 0.012));
+        float swirl = fbm(vec3(dRot.x * 3.5, dRot.y * 9.0, dRot.z * 3.5) + bandDrift);
         float bands = sin((lat * 14.0 + swirl * 2.2) * 3.14159) * 0.5 + 0.5;
         float fine = fbm(vec3(d.x * 8.0 + swirl * 1.4, d.y * 24.0, d.z * 8.0));
 
@@ -1026,7 +1044,8 @@ float fbm(vec3 p) {
 }
 
 void main() {
-    // Rotate clouds slightly faster than surface + domain-warp for cyclone bands
+    // Rotate clouds slightly faster than surface + domain-warp for cyclone bands.
+    // `0.008 * (TAU / 0.0005)` is an integer multiple of TAU, so the world-time wrap is seamless.
     float ang = uTime * 0.008;
     vec3 d = normalize(vLocalDir);
     vec3 rd = vec3(

@@ -670,6 +670,13 @@ body {
   accent-color: var(--accent-cyan);
 }
 
+.control-hint {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
 .keybind-grid {
   display: flex;
   flex-direction: column;

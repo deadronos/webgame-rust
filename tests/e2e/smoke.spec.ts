@@ -130,9 +130,9 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
   expect(initialProbe.width).toBe(initialProbe.clientWidth);
   expect(initialProbe.height).toBe(initialProbe.clientHeight);
 
-  // Zoom presets. Software WebGL2 rendering in CI can be slow (the client clamps dt to 0.08s),
-  // so assert each preset enters the Rust-backed warp state instead of waiting for the full
-  // multi-second warp animation to complete.
+  // Zoom presets. Software WebGL2 rendering in CI can be slow (the client clamps wall dt to
+  // MAX_FRAME_DT_SECONDS = 0.08s with no minimum), so assert each preset enters the Rust-backed
+  // warp state instead of waiting for the full multi-second warp animation to complete.
   const exerciseZoomPreset = async (zoom: string, label: string): Promise<void> => {
     await page.locator(`.scale-panel [data-zoom='${zoom}']`).click();
     await expect(page.locator("#a11y-status")).toHaveText(`Zooming to ${label} scale`);
@@ -162,10 +162,11 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
   await page.locator("#btn-pause").click();
   await expect(page.locator("#btn-pause")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#btn-pause")).toHaveText("Resume");
-  await expect(page.locator("#a11y-status")).toHaveText("Orbital simulation paused");
+  await expect(page.locator("#a11y-status")).toHaveText("World simulation paused");
   await page.locator("#btn-pause").click();
   await expect(page.locator("#btn-pause")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("#btn-pause")).toHaveText("Pause");
+  await expect(page.locator("#a11y-status")).toHaveText("World simulation resumed");
 
   await page.locator("#btn-orbits").click();
   await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "false");
