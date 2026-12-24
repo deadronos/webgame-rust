@@ -18,7 +18,7 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
-    viewport: { width: 1024, height: 640 },
+    viewport: { width: 800, height: 500 },
   },
   projects: [
     {
