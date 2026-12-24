@@ -490,10 +490,14 @@ describe("GalaxyClient input mapping", () => {
     expect(engine.keyCalls).toEqual([[1, true]]);
   });
 
-  it("currently re-sends movement bits on key repeat (known gap for #14)", async () => {
+  it("ignores repeated keydown events for movement keys and shortcuts", async () => {
     const { engine, shortcuts } = await createClient();
+    window.dispatchEvent(keyboardEvent("keydown", "KeyW"));
     window.dispatchEvent(keyboardEvent("keydown", "KeyW", { repeat: true }));
     expect(engine.keyCalls).toEqual([[1, true]]);
+
+    window.dispatchEvent(keyboardEvent("keydown", "Space", { repeat: true }));
+    window.dispatchEvent(keyboardEvent("keydown", "KeyH", { repeat: true }));
     expect(shortcuts).toEqual([]);
   });
 

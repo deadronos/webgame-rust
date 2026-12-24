@@ -6,7 +6,6 @@ export interface PointerPoint {
 export interface PointerRecord extends PointerPoint {
   readonly pointerId: number;
   readonly button: number;
-  readonly tilt: boolean;
 }
 
 export type PointerMoveResult =
@@ -52,19 +51,12 @@ export class PointerTracker {
     return this.pinchDistance;
   }
 
-  public down(
-    pointerId: number,
-    x: number,
-    y: number,
-    button: number,
-    shiftKey: boolean,
-  ): PointerRecord {
+  public down(pointerId: number, x: number, y: number, button: number): PointerRecord {
     const record: PointerRecord = {
       pointerId,
       x,
       y,
       button,
-      tilt: isTiltDrag(button, shiftKey),
     };
     this.pointers.set(pointerId, record);
     if (this.pointers.size >= 2) {
@@ -75,7 +67,13 @@ export class PointerTracker {
     return record;
   }
 
-  public move(pointerId: number, x: number, y: number): PointerMoveResult {
+  public move(
+    pointerId: number,
+    x: number,
+    y: number,
+    shiftKey: boolean,
+    buttons: number,
+  ): PointerMoveResult {
     const previous = this.pointers.get(pointerId);
     if (!previous) {
       return null;
@@ -87,7 +85,8 @@ export class PointerTracker {
     this.pointers.set(pointerId, updated);
 
     if (this.pointers.size === 1) {
-      return { kind: "drag", dx, dy, tilt: updated.tilt };
+      const tilt = isTiltDrag(previous.button, shiftKey) || (buttons & 2) !== 0;
+      return { kind: "drag", dx, dy, tilt };
     }
 
     const nextDistance = computePinchDistance(this.pointers.values());

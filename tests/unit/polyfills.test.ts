@@ -68,7 +68,7 @@ describe("initPlatformPolyfills", () => {
     );
 
     const { initPlatformPolyfills } = await loadPolyfills();
-    initPlatformPolyfills();
+    await initPlatformPolyfills();
     await flushAsyncWork();
 
     expect(polyfillLoads).toEqual({ popover: 1, invokers: 1 });
@@ -77,11 +77,14 @@ describe("initPlatformPolyfills", () => {
   it("skips polyfills when native popover and invoker commands are supported", async () => {
     restores.push(overridePrototypeProperty(HTMLElement.prototype, "popover", true, "auto"));
     restores.push(
+      overridePrototypeProperty(HTMLElement.prototype, "showPopover", true, () => undefined),
+    );
+    restores.push(
       overridePrototypeProperty(HTMLButtonElement.prototype, "commandForElement", true, () => null),
     );
 
     const { initPlatformPolyfills } = await loadPolyfills();
-    initPlatformPolyfills();
+    await initPlatformPolyfills();
     await flushAsyncWork();
 
     expect(polyfillLoads).toEqual({ popover: 0, invokers: 0 });
@@ -90,23 +93,27 @@ describe("initPlatformPolyfills", () => {
   it("loads each polyfill independently", async () => {
     restores.push(overridePrototypeProperty(HTMLElement.prototype, "popover", true, "auto"));
     restores.push(
+      overridePrototypeProperty(HTMLElement.prototype, "showPopover", true, () => undefined),
+    );
+    restores.push(
       overridePrototypeProperty(HTMLButtonElement.prototype, "commandForElement", false),
     );
 
     const { initPlatformPolyfills } = await loadPolyfills();
-    initPlatformPolyfills();
+    await initPlatformPolyfills();
     await flushAsyncWork();
     expect(polyfillLoads).toEqual({ popover: 0, invokers: 1 });
 
     polyfillLoads.popover = 0;
     polyfillLoads.invokers = 0;
     restores.push(overridePrototypeProperty(HTMLElement.prototype, "popover", false));
+    restores.push(overridePrototypeProperty(HTMLElement.prototype, "showPopover", false));
     restores.push(
       overridePrototypeProperty(HTMLButtonElement.prototype, "commandForElement", true, () => null),
     );
 
     const secondModule = await loadPolyfills();
-    secondModule.initPlatformPolyfills();
+    await secondModule.initPlatformPolyfills();
     await flushAsyncWork();
     expect(polyfillLoads).toEqual({ popover: 1, invokers: 0 });
   });

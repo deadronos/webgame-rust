@@ -354,12 +354,18 @@ export class GalaxyClient {
     } catch {
       // Pointer capture is best-effort; pointer events still work while over the canvas.
     }
-    this.pointers.down(event.pointerId, event.clientX, event.clientY, event.button, event.shiftKey);
+    this.pointers.down(event.pointerId, event.clientX, event.clientY, event.button);
   };
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     if (!this.canAcceptInput()) return;
-    const result = this.pointers.move(event.pointerId, event.clientX, event.clientY);
+    const result = this.pointers.move(
+      event.pointerId,
+      event.clientX,
+      event.clientY,
+      event.shiftKey,
+      event.buttons,
+    );
     if (!result) return;
 
     this.runInput((engine) => {
