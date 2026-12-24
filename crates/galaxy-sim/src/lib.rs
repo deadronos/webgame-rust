@@ -1,6 +1,7 @@
 mod camera;
 mod math;
 mod renderer;
+mod scale;
 mod shaders;
 mod terrain;
 mod universe;
@@ -106,10 +107,20 @@ impl GalaxyEngine {
         self.camera.take_manual_control();
     }
 
-    /// Smoothly warp to a star system + planet at a specified altitude in planet radii (`0.012` = surface, `2.0` = orbit).
+    /// Smoothly warp to a star system + planet at a specified altitude in planet radii.
+    /// Altitudes are clamped to the shared scale model range (`0.0035`..`50_000` radii);
+    /// use [`Self::warp_to_body_preset`] for the canonical surface/orbit/system/galaxy targets.
     pub fn warp_to_body(&mut self, system_index: usize, planet_index: usize, dest_alt_radii: f64) {
         self.camera
             .warp_to(system_index, planet_index, dest_alt_radii, &self.universe);
+    }
+
+    /// Smoothly warp to a star system + planet at a canonical scale preset:
+    /// 0 = Surface Flyover (gas giants skim at 0.85), 1 = Planetary Orbit (2.1),
+    /// 2 = Star System (95), 3 = Spiral Galaxy (29,000), unknown levels clamp to 3.
+    pub fn warp_to_body_preset(&mut self, system_index: usize, planet_index: usize, level: u32) {
+        self.camera
+            .warp_to_preset(system_index, planet_index, level, &self.universe);
     }
 
     /// Zoom smoothly to a scale preset on the focused body:

@@ -2,7 +2,8 @@ use glam::DVec3;
 use serde::Serialize;
 
 use crate::math::smoothstep;
-use crate::renderer::{RenderFrame, planet_rotation_mat3_d, planet_visual_radius_au};
+use crate::renderer::{RenderFrame, planet_rotation_mat3_d};
+use crate::scale::{self, ScaleRegime, ScaleSample};
 use crate::terrain::surface_radius_norm;
 use crate::universe::{GalaxyUniverse, PlanetArchetype, PlanetDef};
 
@@ -245,8 +246,8 @@ impl CameraController {
             CinematicScene::GrandOdyssey => {
                 self.system_index = 0;
                 self.planet_index = 1; // Aurelia Prime
-                self.alt_radii = 32_000.0;
-                self.target_alt_radii = 32_000.0;
+                self.alt_radii = scale::GRAND_ODYSSEY_START_ALT_RADII;
+                self.target_alt_radii = scale::GRAND_ODYSSEY_START_ALT_RADII;
             }
             CinematicScene::AureliaCanyon => {
                 self.system_index = 0;
@@ -278,9 +279,15 @@ impl CameraController {
     pub fn take_manual_control(&mut self) {
         if self.mode != CameraMode::Manual {
             // Sync spherical orbit state from current camera position so handoff is 100% seamless with ZERO jump!
-            let r = self.cam_rel_planet.length().max(1.002);
-            let dir = self.cam_rel_planet / r;
-            self.alt_radii = (r - 1.0).max(0.002);
+            let raw_len = self.cam_rel_planet.length();
+            let raw_dir = self.cam_rel_planet.normalize_or_zero();
+            let dir = if raw_dir.length_squared() < 1e-12 {
+                DVec3::Z
+            } else {
+                raw_dir
+            };
+            let r = raw_len.max(1.0 + scale::MIN_ALT_RADII);
+            self.alt_radii = scale::clamp_alt_radii(r - 1.0);
             self.target_alt_radii = self.alt_radii;
             self.pitch = dir.y.clamp(-0.999, 0.999).asin();
             self.target_pitch = self.pitch;
@@ -316,13 +323,18 @@ impl CameraController {
 
         let changing_system = sys_idx != self.system_index;
         let changing_planet = p_idx != self.planet_index;
+        let from_alt = scale::clamp_alt_radii(self.alt_radii);
+        let to_alt = scale::clamp_alt_radii(dest_alt_radii);
 
         let peak_alt = if changing_system {
-            24_000.0 // Pull out into spiral galaxy view before diving into new star system!
+            scale::SYSTEM_WARP_PEAK_ALT_RADII // Pull out into spiral galaxy view before diving into new star system!
         } else if changing_planet {
-            (self.alt_radii.max(dest_alt_radii) * 2.2).clamp(32.0, 140.0)
+            (from_alt.max(to_alt) * scale::PLANET_WARP_PEAK_FACTOR).clamp(
+                scale::PLANET_WARP_PEAK_MIN_ALT_RADII,
+                scale::PLANET_WARP_PEAK_MAX_ALT_RADII,
+            )
         } else {
-            self.alt_radii.max(dest_alt_radii)
+            from_alt.max(to_alt)
         };
 
         let duration = if changing_system {
@@ -347,8 +359,8 @@ impl CameraController {
             from_planet: self.planet_index,
             to_system: sys_idx,
             to_planet: p_idx,
-            from_alt: self.alt_radii.max(0.002),
-            to_alt: dest_alt_radii.clamp(0.005, 36_000.0),
+            from_alt,
+            to_alt,
             from_yaw: self.yaw,
             to_yaw: arrival_yaw,
             from_pitch: self.pitch,
@@ -361,23 +373,26 @@ impl CameraController {
         self.mode = CameraMode::Warp;
     }
 
+    /// Warp to a canonical scale preset on a target body.
+    /// `level`: 0 = Surface Skim, 1 = Low Orbit, 2 = Star System, 3 = Spiral Galaxy.
+    pub fn warp_to_preset(
+        &mut self,
+        system_index: usize,
+        planet_index: usize,
+        level: u32,
+        universe: &GalaxyUniverse,
+    ) {
+        let sys_idx = system_index.min(universe.systems.len().saturating_sub(1));
+        let p_idx = planet_index.min(universe.systems[sys_idx].planets.len().saturating_sub(1));
+        let planet = &universe.systems[sys_idx].planets[p_idx];
+        let dest_alt = scale::preset_alt_radii(level, planet.archetype);
+        self.warp_to(sys_idx, p_idx, dest_alt, universe);
+    }
+
     /// Preset seamless zoom levels on the currently focused body.
     /// `level`: 0 = Surface Skim, 1 = Low Orbit, 2 = Star System, 3 = Spiral Galaxy.
     pub fn zoom_to_preset(&mut self, level: u32, universe: &GalaxyUniverse) {
-        let planet = &universe.systems[self.system_index].planets[self.planet_index];
-        let dest_alt = match level {
-            0 => {
-                if planet.archetype == PlanetArchetype::GasGiant {
-                    0.85
-                } else {
-                    0.012
-                }
-            }
-            1 => 2.1,
-            2 => 95.0,
-            _ => 29_000.0,
-        };
-        self.warp_to(self.system_index, self.planet_index, dest_alt, universe);
+        self.warp_to_preset(self.system_index, self.planet_index, level, universe);
     }
 
     pub fn on_pointer_drag(&mut self, dx: f64, dy: f64, right_button: bool) {
@@ -399,7 +414,7 @@ impl CameraController {
         self.take_manual_control();
         // Pure logarithmic zoom: smooth & constant perceptual speed across 7 orders of magnitude!
         let factor = (delta_y * 0.00145).clamp(-0.45, 0.45).exp();
-        self.target_alt_radii = (self.target_alt_radii * factor).clamp(0.0035, 42_000.0);
+        self.target_alt_radii = scale::clamp_alt_radii(self.target_alt_radii * factor);
     }
 
     pub fn set_key(&mut self, bit: u32, down: bool) {
@@ -445,12 +460,12 @@ impl CameraController {
         if (self.key_mask & 1) != 0 {
             // W: zoom in / move forward
             self.target_alt_radii =
-                (self.target_alt_radii * (-1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+                scale::clamp_alt_radii(self.target_alt_radii * (-1.35 * boost * dt).exp());
         }
         if (self.key_mask & 2) != 0 {
             // S: zoom out / pull back
             self.target_alt_radii =
-                (self.target_alt_radii * (1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+                scale::clamp_alt_radii(self.target_alt_radii * (1.35 * boost * dt).exp());
         }
         if (self.key_mask & 4) != 0 {
             // A: glide left
@@ -473,14 +488,19 @@ impl CameraController {
 
         let smooth = 1.0 - (-9.5 * dt).exp();
         // Interpolate altitude in log space for butter-smooth zoom deceleration!
-        let log_cur = self.alt_radii.max(0.001).ln();
-        let log_tgt = self.target_alt_radii.max(0.001).ln();
-        self.alt_radii = (log_cur + (log_tgt - log_cur) * smooth).exp();
+        let log_cur = scale::clamp_alt_radii(self.alt_radii).ln();
+        let log_tgt = scale::clamp_alt_radii(self.target_alt_radii).ln();
+        self.alt_radii = scale::clamp_alt_radii((log_cur + (log_tgt - log_cur) * smooth).exp());
         self.yaw += (self.target_yaw - self.yaw) * smooth;
         self.pitch += (self.target_pitch - self.pitch) * smooth;
 
         // Auto-tilt camera smoothly toward the horizon as you descend near a planet's surface!
-        let auto_horizon = (1.0 - smoothstep(0.008, 0.32, self.alt_radii)) * 1.18;
+        let auto_horizon =
+            (1.0 - smoothstep(
+                scale::AUTO_HORIZON_START_ALT_RADII,
+                scale::AUTO_HORIZON_FULL_ALT_RADII,
+                self.alt_radii,
+            )) * 1.18;
         let desired_horizon = (auto_horizon + self.target_horizon_pitch).clamp(-0.15, 1.45);
         self.horizon_pitch += (desired_horizon - self.horizon_pitch) * smooth;
         self.roll += (0.0 - self.roll) * smooth;
@@ -535,7 +555,12 @@ impl CameraController {
         let planet = &universe.systems[self.system_index].planets[self.planet_index];
         let min_alt = compute_min_clearance(planet, self.sim_time, dir);
         self.alt_radii = self.alt_radii.max(min_alt);
-        let auto_horizon = (1.0 - smoothstep(0.008, 0.28, self.alt_radii)) * 1.18;
+        let auto_horizon =
+            (1.0 - smoothstep(
+                scale::AUTO_HORIZON_START_ALT_RADII,
+                scale::AUTO_HORIZON_FULL_ALT_RADII,
+                self.alt_radii,
+            )) * 1.18;
         self.horizon_pitch = auto_horizon;
         self.apply_spherical_pose(dir, 1.0 + self.alt_radii, self.horizon_pitch, 0.0);
 
@@ -599,7 +624,8 @@ impl CameraController {
                 self.gimbal_active = false;
                 self.cinematic_caption =
                     "Barred Spiral Galaxy · 110,000 stars & ionized H-II star-forming arms".into();
-                let alt = 28_000.0 + (t * 0.12).sin() * 6_500.0;
+                let alt = scale::GALAXY_PANORAMA_BASE_ALT_RADII
+                    + (t * 0.12).sin() * scale::GALAXY_PANORAMA_SWING_ALT_RADII;
                 let yaw = t * 0.065 + 0.5;
                 let pitch = 0.52 + (t * 0.18).sin() * 0.22;
                 let dir = spherical_dir(yaw, pitch);
@@ -624,7 +650,9 @@ impl CameraController {
             let u = cycle / 9.0;
             self.cinematic_caption =
                 "Grand Odyssey · Sweeping 95,000 light-years above the Spiral Galaxy".into();
-            let alt = (34_000.0_f64.ln() * (1.0 - u) + 14_000.0_f64.ln() * u).exp();
+            let alt = (scale::GRAND_ODYSSEY_GALAXY_HIGH_ALT_RADII.ln() * (1.0 - u)
+                + scale::GRAND_ODYSSEY_GALAXY_LOW_ALT_RADII.ln() * u)
+                .exp();
             let yaw = 0.4 + u * 0.55;
             let pitch = 0.62 - u * 0.12;
             self.alt_radii = alt;
@@ -641,7 +669,9 @@ impl CameraController {
                 self.cinematic_caption =
                     "Helios Prime · Closing on Aurelia Prime orbital horizon".into();
             }
-            let alt = (14_000.0_f64.ln() * (1.0 - u) + 1.65_f64.ln() * u).exp();
+            let alt = (scale::GRAND_ODYSSEY_GALAXY_LOW_ALT_RADII.ln() * (1.0 - u)
+                + scale::GRAND_ODYSSEY_ORBIT_ALT_RADII.ln() * u)
+                .exp();
             let sys = &universe.systems[0];
             let p_pos = sys.planets[1].orbital_position_au(self.sim_time, &sys.planets);
             let sun_dir = (-p_pos).normalize_or_zero();
@@ -658,7 +688,8 @@ impl CameraController {
             self.cinematic_caption =
                 "Aurelia Prime · Piercing upper atmosphere & descending through cloud deck".into();
 
-            let fly_alt = (1.65_f64.ln() * (1.0 - u) + 0.0052_f64.ln() * u).exp();
+            let fly_alt =
+                (scale::GRAND_ODYSSEY_ORBIT_ALT_RADII.ln() * (1.0 - u) + 0.0052_f64.ln() * u).exp();
             let look_horizon = smoothstep(0.25, 0.95, u);
             self.eval_surface_descent_blend(
                 universe,
@@ -780,7 +811,7 @@ impl CameraController {
         self.cam_forward = self.gimbal_forward;
         self.cam_up = up;
         self.cam_right = right;
-        self.alt_radii = (self.gimbal_radius - 1.0).max(0.002);
+        self.alt_radii = scale::clamp_alt_radii(self.gimbal_radius - 1.0);
     }
 
     /// Stabilized, horizon-locked cinematic flyover tracking along the golden terminator!
@@ -1064,45 +1095,54 @@ impl CameraController {
     ) -> Telemetry {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
-        let r_au = planet_visual_radius_au(planet);
         let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
-        let cam_au = p_pos + self.cam_rel_planet * r_au;
-        let dist_star_au = cam_au.length();
+        let sample = ScaleSample::derive(
+            planet.radius_km,
+            p_pos,
+            sys.galaxy_pos_ly,
+            self.cam_rel_planet,
+        );
 
-        let (scale_regime, altitude_display) = if dist_star_au > 6.5 {
-            let excess = (dist_star_au - 4.0).max(0.0);
-            let ly = excess.powf(1.55) * 4.5;
-            let disp = if ly >= 1_000.0 {
-                format!("{:.1} kly", ly / 1_000.0)
-            } else {
-                format!("{:.0} ly", ly)
-            };
-            ("Galactic Sector".to_string(), disp)
-        } else if self.alt_radii > 22.0 {
-            ("Star System".to_string(), format!("{:.2} AU", dist_star_au))
-        } else if self.alt_radii > 0.14 {
-            let km = self.alt_radii * planet.radius_km;
-            let disp = if km >= 1_000.0 {
-                format!("{:.0} km", km)
-            } else {
-                format!("{:.1} km", km)
-            };
-            ("Planetary Orbit".to_string(), disp)
-        } else {
-            // Compute actual height above local terrain
-            let dir = self.cam_rel_planet.normalize_or_zero();
-            let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
-            let ground_r = surface_radius_norm(planet, rot_d.transpose() * dir);
-            let agl_km = ((self.cam_rel_planet.length() - ground_r).max(0.0)) * planet.radius_km;
-            let disp = if agl_km < 1.0 {
-                format!("{:.0} m AGL", agl_km * 1_000.0)
-            } else {
-                format!("{:.1} km AGL", agl_km)
-            };
-            ("Atmospheric Surface".to_string(), disp)
+        let (scale_regime, altitude_display) = match sample.regime {
+            ScaleRegime::GalacticSector => {
+                let ly = sample.galaxy_distance_ly;
+                let disp = if ly >= 1_000.0 {
+                    format!("{:.1} kly", ly / 1_000.0)
+                } else {
+                    format!("{:.0} ly", ly)
+                };
+                (sample.regime.label().to_string(), disp)
+            }
+            ScaleRegime::StarSystem => (
+                sample.regime.label().to_string(),
+                format!("{:.2} AU", sample.dist_from_star_au),
+            ),
+            ScaleRegime::PlanetaryOrbit => {
+                let km = sample.alt_radii * planet.radius_km;
+                let disp = if km >= 1_000.0 {
+                    format!("{:.0} km", km)
+                } else {
+                    format!("{:.1} km", km)
+                };
+                (sample.regime.label().to_string(), disp)
+            }
+            ScaleRegime::AtmosphericSurface => {
+                // Compute actual height above local terrain
+                let dir = self.cam_rel_planet.normalize_or_zero();
+                let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+                let ground_r = surface_radius_norm(planet, rot_d.transpose() * dir);
+                let agl_km =
+                    ((self.cam_rel_planet.length() - ground_r).max(0.0)) * planet.radius_km;
+                let disp = if agl_km < 1.0 {
+                    format!("{:.0} m AGL", agl_km * 1_000.0)
+                } else {
+                    format!("{:.1} km AGL", agl_km)
+                };
+                (sample.regime.label().to_string(), disp)
+            }
         };
 
-        let speed_display = if dist_star_au > 14.0 {
+        let speed_display = if sample.dist_from_star_au > 14.0 {
             format!("{:.0} c", (self.prev_speed_km_s / 300.0).max(1.0))
         } else if self.prev_speed_km_s >= 1_000.0 {
             format!("{:.1} Mm/s", self.prev_speed_km_s / 1_000.0)
@@ -1110,11 +1150,7 @@ impl CameraController {
             format!("{:.1} km/s", self.prev_speed_km_s)
         };
 
-        let log_min = 0.0035_f64.ln();
-        let log_max = 38_000.0_f64.ln();
-        let zoom_progress = ((self.alt_radii.clamp(0.0035, 38_000.0).ln() - log_min)
-            / (log_max - log_min))
-            .clamp(0.0, 1.0);
+        let zoom_progress = scale::zoom_progress(sample.alt_radii);
 
         let mode_str = match self.mode {
             CameraMode::Manual => "manual",
@@ -1176,7 +1212,7 @@ fn compute_min_clearance(planet: &PlanetDef, sim_time: f64, world_dir: DVec3) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::renderer::planet_visual_radius_au;
+    use crate::scale::{ScaleRegime, ScaleSample};
     use crate::test_universe;
 
     fn assert_unit(v: DVec3, label: &str) {
@@ -1210,12 +1246,22 @@ mod tests {
         c.planet_index = planet_index;
         c.sim_time = 0.0;
         c.real_time = 0.0;
+        set_altitude(&mut c, alt_radii);
+        c
+    }
+
+    fn set_altitude(c: &mut CameraController, alt_radii: f64) {
+        let dir = spherical_dir(0.35, 0.2);
         c.alt_radii = alt_radii;
         c.target_alt_radii = alt_radii;
-        let dir = spherical_dir(0.35, 0.2);
-        c.cam_rel_planet = dir * (1.0 + alt_radii);
         c.apply_spherical_pose(dir, 1.0 + alt_radii, 0.0, 0.0);
-        c
+    }
+
+    fn scale_sample(c: &CameraController, universe: &GalaxyUniverse) -> ScaleSample {
+        let sys = &universe.systems[c.system_index];
+        let planet = &sys.planets[c.planet_index];
+        let p_pos = planet.orbital_position_au(c.sim_time, &sys.planets);
+        ScaleSample::derive(planet.radius_km, p_pos, sys.galaxy_pos_ly, c.cam_rel_planet)
     }
 
     #[test]
@@ -1258,7 +1304,7 @@ mod tests {
         assert_eq!(c.cinematic_scene, CinematicScene::GrandOdyssey);
         assert_eq!(c.system_index, 0);
         assert_eq!(c.planet_index, 1);
-        assert!((c.alt_radii - 32_000.0).abs() < 1e-9);
+        assert!((c.alt_radii - scale::GRAND_ODYSSEY_START_ALT_RADII).abs() < 1e-9);
         assert!(c.target_alt_radii > 30_000.0);
         assert_eq!(c.cinematic_caption, CinematicScene::GrandOdyssey.label());
         assert!(c.warp.is_none());
@@ -1321,17 +1367,29 @@ mod tests {
         let mut near = CameraController::new();
         near.cam_rel_planet = DVec3::new(0.4, 0.0, 0.0);
         near.take_manual_control();
-        assert!(near.alt_radii >= 0.002 - 1e-12);
+        assert!(near.alt_radii >= scale::MIN_ALT_RADII - 1e-12);
         assert!(near.pitch.is_finite() && near.yaw.is_finite());
     }
 
     #[test]
     fn zoom_presets_warp_to_expected_altitudes() {
         let universe = test_universe();
+        let terran_alts = [
+            scale::SURFACE_PRESET_ALT_RADII,
+            scale::ORBIT_PRESET_ALT_RADII,
+            scale::SYSTEM_PRESET_ALT_RADII,
+            scale::GALAXY_PRESET_ALT_RADII,
+        ];
+        let gas_giant_alts = [
+            scale::GAS_GIANT_SURFACE_PRESET_ALT_RADII,
+            scale::ORBIT_PRESET_ALT_RADII,
+            scale::SYSTEM_PRESET_ALT_RADII,
+            scale::GALAXY_PRESET_ALT_RADII,
+        ];
         for level in 0..=3u32 {
             for (planet_index, expected_alt) in [
-                (1usize, [0.012, 2.1, 95.0, 29_000.0][level as usize]),
-                (4usize, [0.85, 2.1, 95.0, 29_000.0][level as usize]),
+                (1usize, terran_alts[level as usize]),
+                (4usize, gas_giant_alts[level as usize]),
             ] {
                 let mut c = CameraController::new();
                 c.take_manual_control();
@@ -1358,7 +1416,18 @@ mod tests {
         c.planet_index = 1;
         c.zoom_to_preset(42, universe);
         let warp = c.warp.as_ref().expect("preset should start warp");
-        assert!((warp.to_alt - 29_000.0).abs() < 1e-9);
+        assert!((warp.to_alt - scale::GALAXY_PRESET_ALT_RADII).abs() < 1e-9);
+
+        // Targeted body presets use the same scale model and clamp indices.
+        let mut targeted = CameraController::new();
+        targeted.take_manual_control();
+        targeted.warp_to_preset(99, 99, 0, universe);
+        let warp = targeted.warp.as_ref().expect("targeted preset should warp");
+        assert_eq!(warp.to_system, universe.systems.len() - 1);
+        assert_eq!(
+            warp.to_planet,
+            universe.systems[universe.systems.len() - 1].planets.len() - 1
+        );
     }
 
     #[test]
@@ -1406,11 +1475,11 @@ mod tests {
         for _ in 0..20 {
             z.on_wheel(100_000.0);
         }
-        assert!((z.target_alt_radii - 42_000.0).abs() < 1e-9);
+        assert!((z.target_alt_radii - scale::MAX_ALT_RADII).abs() < 1e-9);
         for _ in 0..40 {
             z.on_wheel(-100_000.0);
         }
-        assert!((z.target_alt_radii - 0.0035).abs() < 1e-12);
+        assert!((z.target_alt_radii - scale::MIN_ALT_RADII).abs() < 1e-12);
     }
 
     #[test]
@@ -1548,7 +1617,7 @@ mod tests {
         assert_eq!(warp.to_planet, universe.systems[4].planets.len() - 1);
         assert!((warp.to_alt - 1_000.0).abs() < 1e-9);
         assert!((warp.duration - 6.8).abs() < 1e-9);
-        assert!((warp.peak_alt - 24_000.0).abs() < 1e-9);
+        assert!((warp.peak_alt - scale::SYSTEM_WARP_PEAK_ALT_RADII).abs() < 1e-9);
 
         let mut saw_switch_at_midpoint = false;
         for _ in 0..40 {
@@ -1580,10 +1649,10 @@ mod tests {
         // Clamp extreme destination altitudes.
         let mut low = CameraController::new();
         low.warp_to(0, 1, -100.0, universe);
-        assert!((low.warp.as_ref().unwrap().to_alt - 0.005).abs() < 1e-12);
+        assert!((low.warp.as_ref().unwrap().to_alt - scale::MIN_ALT_RADII).abs() < 1e-12);
         let mut high = CameraController::new();
         high.warp_to(0, 1, 1_000_000.0, universe);
-        assert!((high.warp.as_ref().unwrap().to_alt - 36_000.0).abs() < 1e-9);
+        assert!((high.warp.as_ref().unwrap().to_alt - scale::MAX_ALT_RADII).abs() < 1e-9);
     }
 
     #[test]
@@ -1680,7 +1749,9 @@ mod tests {
         );
         assert_eq!(t.active_patches, 12);
         assert_eq!(t.max_lod_depth, 3);
-        assert!(t.zoom_progress > 0.98 && t.zoom_progress <= 1.0);
+        let sample = scale_sample(&galactic, universe);
+        assert!((t.zoom_progress - scale::zoom_progress(sample.alt_radii)).abs() < 1e-12);
+        assert!(t.zoom_progress > 0.96 && t.zoom_progress <= 1.0);
         assert!(t.speed_display.ends_with('c'));
 
         let system = manual_camera(0, 1, 25.0);
@@ -1762,23 +1833,125 @@ mod tests {
         assert!((t.time_scale - 12.5).abs() < 1e-12);
 
         // Zoom progress follows the documented logarithmic scale and clamps.
-        let mut progress = manual_camera(0, 1, 0.0035);
+        let mut progress = manual_camera(0, 1, scale::MIN_ALT_RADII);
         assert!(progress.telemetry(universe, 0, 0).zoom_progress.abs() < 1e-12);
-        progress.alt_radii = 38_000.0;
+        set_altitude(&mut progress, scale::MAX_ALT_RADII);
         assert!((progress.telemetry(universe, 0, 0).zoom_progress - 1.0).abs() < 1e-12);
-        progress.alt_radii = 0.0001;
+        set_altitude(&mut progress, 0.0001);
         assert!(progress.telemetry(universe, 0, 0).zoom_progress.abs() < 1e-12);
-        progress.alt_radii = 1_000_000.0;
+        set_altitude(&mut progress, 1_000_000.0);
         assert!((progress.telemetry(universe, 0, 0).zoom_progress - 1.0).abs() < 1e-12);
 
-        let log_min = 0.0035_f64.ln();
-        let log_max = 38_000.0_f64.ln();
-        progress.alt_radii = 1.0;
-        let expected = ((1.0_f64.ln() - log_min) / (log_max - log_min)).clamp(0.0, 1.0);
+        set_altitude(&mut progress, 1.0);
+        let expected = scale::zoom_progress(1.0);
         assert!((progress.telemetry(universe, 0, 0).zoom_progress - expected).abs() < 1e-12);
-        progress.alt_radii = 25.0;
+        set_altitude(&mut progress, 25.0);
         let later = progress.telemetry(universe, 0, 0).zoom_progress;
         assert!(later > expected);
+    }
+
+    #[test]
+    fn zoom_presets_reach_claimed_regimes() {
+        let universe = test_universe();
+        let cases = [
+            (0u32, "Atmospheric Surface"),
+            (1, "Planetary Orbit"),
+            (2, "Star System"),
+            (3, "Galactic Sector"),
+        ];
+        for (level, expected_regime) in cases {
+            let mut c = manual_camera(0, 1, 10.0);
+            c.zoom_to_preset(level, universe);
+            assert_eq!(c.mode, CameraMode::Warp);
+            for _ in 0..60 {
+                c.update(0.1, universe);
+            }
+            assert_eq!(c.mode, CameraMode::Manual);
+            let t = c.telemetry(universe, 0, 0);
+            assert_eq!(t.scale_regime, expected_regime, "preset level {level}");
+        }
+    }
+
+    #[test]
+    fn max_zoom_reaches_readme_galaxy_claim_for_every_body() {
+        let universe = test_universe();
+        for (sys_idx, sys) in universe.systems.iter().enumerate() {
+            for (planet_idx, planet) in sys.planets.iter().enumerate() {
+                let p_pos = planet.orbital_position_au(0.0, &sys.planets);
+                let dir = if p_pos.length_squared() > 0.0 {
+                    -p_pos.normalize()
+                } else {
+                    DVec3::X
+                };
+                let mut c = manual_camera(sys_idx, planet_idx, scale::MAX_ALT_RADII);
+                c.apply_spherical_pose(dir, 1.0 + scale::MAX_ALT_RADII, 0.0, 0.0);
+                let t = c.telemetry(universe, 0, 0);
+                let sample = scale_sample(&c, universe);
+                assert!(
+                    sample.galaxy_distance_ly >= scale::README_GALAXY_REACH_LY,
+                    "{} / {} only reaches {:.0} ly",
+                    sys.name,
+                    planet.name,
+                    sample.galaxy_distance_ly
+                );
+                assert_eq!(t.scale_regime, "Galactic Sector");
+                assert!(t.altitude_display.ends_with("kly"));
+                assert!((t.zoom_progress - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn telemetry_matches_render_frame_scale_path() {
+        let universe = test_universe();
+        for alt in [0.05, 1.0, 25.0, 32_000.0] {
+            let c = manual_camera(0, 1, alt);
+            let frame = c.build_render_frame(1280, 720);
+            let sys = &universe.systems[frame.system_index];
+            let planet = &sys.planets[frame.planet_index];
+            let p_pos = planet.orbital_position_au(frame.sim_time, &sys.planets);
+            let render_sample = ScaleSample::derive(
+                planet.radius_km,
+                p_pos,
+                sys.galaxy_pos_ly,
+                frame.cam_rel_planet_radii,
+            );
+            let t = c.telemetry(universe, 0, 0);
+
+            assert_eq!(t.scale_regime, render_sample.regime.label());
+            assert!(
+                (t.zoom_progress - scale::zoom_progress(render_sample.alt_radii)).abs() < 1e-12
+            );
+            match render_sample.regime {
+                ScaleRegime::GalacticSector => {
+                    let ly = render_sample.galaxy_distance_ly;
+                    let expected = if ly >= 1_000.0 {
+                        format!("{:.1} kly", ly / 1_000.0)
+                    } else {
+                        format!("{:.0} ly", ly)
+                    };
+                    assert_eq!(t.altitude_display, expected);
+                }
+                ScaleRegime::StarSystem => {
+                    assert_eq!(
+                        t.altitude_display,
+                        format!("{:.2} AU", render_sample.dist_from_star_au)
+                    );
+                }
+                ScaleRegime::PlanetaryOrbit => {
+                    let km = render_sample.alt_radii * planet.radius_km;
+                    let expected = if km >= 1_000.0 {
+                        format!("{:.0} km", km)
+                    } else {
+                        format!("{:.1} km", km)
+                    };
+                    assert_eq!(t.altitude_display, expected);
+                }
+                ScaleRegime::AtmosphericSurface => {
+                    assert!(t.altitude_display.ends_with("AGL"));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1823,6 +1996,6 @@ mod tests {
         assert!((frame.fov_y_rad - c.fov_y_rad).abs() < 1e-12);
         assert!(!frame.show_orbits);
         assert!((frame.bloom_strength - 0.75).abs() < 1e-6);
-        assert!(planet_visual_radius_au(&test_universe().systems[0].planets[1]) > 0.0);
+        assert!(scale::planet_visual_radius_au(85_000.0) > 0.0);
     }
 }
