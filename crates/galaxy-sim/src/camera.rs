@@ -1,0 +1,1092 @@
+use glam::DVec3;
+use serde::Serialize;
+
+use crate::math::smoothstep;
+use crate::renderer::{RenderFrame, planet_rotation_mat3_d, planet_visual_radius_au};
+use crate::terrain::surface_radius_norm;
+use crate::universe::{GalaxyUniverse, PlanetArchetype, PlanetDef};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraMode {
+    Manual,
+    Warp,
+    Cinematic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum CinematicScene {
+    GrandOdyssey = 0,
+    AureliaCanyon = 1,
+    BorealisRings = 2,
+    PyrosMagma = 3,
+    TitanisMoonrise = 4,
+    VesperaBiolum = 5,
+    GalaxyPanorama = 6,
+}
+
+impl CinematicScene {
+    pub fn from_id(id: u32) -> Self {
+        match id {
+            0 => Self::GrandOdyssey,
+            1 => Self::AureliaCanyon,
+            2 => Self::BorealisRings,
+            3 => Self::PyrosMagma,
+            4 => Self::TitanisMoonrise,
+            5 => Self::VesperaBiolum,
+            _ => Self::GalaxyPanorama,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GrandOdyssey => "Grand Galactic Odyssey",
+            Self::AureliaCanyon => "Aurelia Sunset Flyover",
+            Self::BorealisRings => "Borealis Ring-Shadow Skim",
+            Self::PyrosMagma => "Pyros Caldera Magma Run",
+            Self::TitanisMoonrise => "Titanis Under Hyperion",
+            Self::VesperaBiolum => "Vespera Bioluminescent Dusk",
+            Self::GalaxyPanorama => "Spiral Galaxy Panorama",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::GrandOdyssey => "Seamless plunge from 95,000 ly down to Aurelia's sunlit ridges & beyond",
+            Self::AureliaCanyon => "Low-altitude golden-hour swoop across Alpine peaks & coastal oceans",
+            Self::BorealisRings => "Glacial canyon skim beneath towering icy planetary rings",
+            Self::PyrosMagma => "Volcanic flyover skimming molten calderas & obsidian ridges",
+            Self::TitanisMoonrise => "Cratered moon horizon skim with giant ringed Hyperion overhead",
+            Self::VesperaBiolum => "Twilight glide over glowing cyan alien valleys & violet seas",
+            Self::GalaxyPanorama => "High-altitude sweep above 110,000 spiral-arm stars & nebulae",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SceneSummary {
+    pub id: u32,
+    pub name: String,
+    pub description: String,
+}
+
+pub fn all_scene_summaries() -> Vec<SceneSummary> {
+    [
+        CinematicScene::GrandOdyssey,
+        CinematicScene::AureliaCanyon,
+        CinematicScene::BorealisRings,
+        CinematicScene::PyrosMagma,
+        CinematicScene::TitanisMoonrise,
+        CinematicScene::VesperaBiolum,
+        CinematicScene::GalaxyPanorama,
+    ]
+    .into_iter()
+    .map(|s| SceneSummary {
+        id: s as u32,
+        name: s.label().to_string(),
+        description: s.description().to_string(),
+    })
+    .collect()
+}
+
+/// Live telemetry snapshot returned to the TypeScript HUD each frame.
+#[derive(Clone, Debug, Serialize)]
+pub struct Telemetry {
+    pub system_index: usize,
+    pub system_name: String,
+    pub sector_name: String,
+    pub planet_index: usize,
+    pub planet_name: String,
+    pub planet_subtitle: String,
+    pub planet_archetype: String,
+    pub scale_regime: String,
+    pub altitude_display: String,
+    pub speed_display: String,
+    pub mode: String,
+    pub cinematic_id: i32,
+    pub cinematic_caption: String,
+    pub time_scale: f64,
+    pub paused: bool,
+    pub active_patches: usize,
+    pub max_lod_depth: u8,
+    /// Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.
+    pub zoom_progress: f64,
+}
+
+#[derive(Clone, Debug)]
+struct WarpState {
+    from_system: usize,
+    from_planet: usize,
+    to_system: usize,
+    to_planet: usize,
+    from_alt: f64,
+    to_alt: f64,
+    from_yaw: f64,
+    to_yaw: f64,
+    from_pitch: f64,
+    to_pitch: f64,
+    elapsed: f64,
+    duration: f64,
+    peak_alt: f64,
+    switched: bool,
+}
+
+/// Multi-scale `f64` camera controller + cinematic flyover director.
+pub struct CameraController {
+    pub mode: CameraMode,
+    pub system_index: usize,
+    pub planet_index: usize,
+
+    /// Spherical orbit coordinates around the focused planet (in world-aligned space).
+    /// `alt_radii` = distance above sea level (`1.0`) in planet radii:
+    /// `0.003` = low surface flyover, `2.0` = orbital view, `200.0` = star system, `38000.0` = full galaxy!
+    pub alt_radii: f64,
+    pub target_alt_radii: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub target_yaw: f64,
+    pub target_pitch: f64,
+    /// Local look pitch offset (lets you pitch up toward the horizon when flying close to a surface!).
+    pub horizon_pitch: f64,
+    pub target_horizon_pitch: f64,
+    pub roll: f64,
+
+    /// Derived camera pose in planet-relative normalized radii & world basis vectors.
+    pub cam_rel_planet: DVec3,
+    pub cam_forward: DVec3,
+    pub cam_up: DVec3,
+    pub cam_right: DVec3,
+    pub fov_y_rad: f64,
+
+    /// Movement key bitmask: W=1, S=2, A=4, D=8, Q=16, E=32, Shift=64.
+    pub key_mask: u32,
+    pub show_orbits: bool,
+    pub bloom_strength: f32,
+
+    /// Simulation clock controls.
+    pub sim_time: f64,
+    pub real_time: f64,
+    pub time_scale: f64,
+    pub paused: bool,
+
+    /// Active warp or cinematic state.
+    warp: Option<WarpState>,
+    pub cinematic_scene: CinematicScene,
+    cinematic_time: f64,
+    cinematic_caption: String,
+    prev_speed_km_s: f64,
+    last_cam_rel: DVec3,
+
+    /// Stabilized cinema gimbal filter for buttery, wobble-free surface flyovers.
+    gimbal_active: bool,
+    gimbal_planet: (usize, usize),
+    gimbal_radius: f64,
+    gimbal_forward: DVec3,
+    gimbal_up: DVec3,
+}
+
+impl CameraController {
+    pub fn new() -> Self {
+        let mut ctrl = Self {
+            mode: CameraMode::Cinematic,
+            system_index: 0,
+            planet_index: 1, // Aurelia Prime in Helios Prime
+            alt_radii: 26_000.0,
+            target_alt_radii: 26_000.0,
+            yaw: 0.65,
+            pitch: 0.58,
+            target_yaw: 0.65,
+            target_pitch: 0.58,
+            horizon_pitch: 0.0,
+            target_horizon_pitch: 0.0,
+            roll: 0.0,
+            cam_rel_planet: DVec3::new(0.0, 12_000.0, 24_000.0),
+            cam_forward: DVec3::NEG_Z,
+            cam_up: DVec3::Y,
+            cam_right: DVec3::X,
+            fov_y_rad: 52.0_f64.to_radians(),
+            key_mask: 0,
+            show_orbits: true,
+            bloom_strength: 0.42,
+            sim_time: 12.0,
+            real_time: 0.0,
+            time_scale: 1.0,
+            paused: false,
+            warp: None,
+            cinematic_scene: CinematicScene::GrandOdyssey,
+            cinematic_time: 0.0,
+            cinematic_caption: "Sweeping across the 4-arm Spiral Galaxy".to_string(),
+            prev_speed_km_s: 0.0,
+            last_cam_rel: DVec3::new(0.0, 12_000.0, 24_000.0),
+            gimbal_active: false,
+            gimbal_planet: (0, 1),
+            gimbal_radius: 1.01,
+            gimbal_forward: DVec3::NEG_Z,
+            gimbal_up: DVec3::Y,
+        };
+        ctrl.start_cinematic(CinematicScene::GrandOdyssey);
+        ctrl
+    }
+
+    pub fn start_cinematic(&mut self, scene: CinematicScene) {
+        self.mode = CameraMode::Cinematic;
+        self.warp = None;
+        self.cinematic_scene = scene;
+        self.cinematic_time = 0.0;
+        self.gimbal_active = false;
+        self.cinematic_caption = scene.label().to_string();
+
+        match scene {
+            CinematicScene::GrandOdyssey => {
+                self.system_index = 0;
+                self.planet_index = 1; // Aurelia Prime
+                self.alt_radii = 32_000.0;
+                self.target_alt_radii = 32_000.0;
+            }
+            CinematicScene::AureliaCanyon => {
+                self.system_index = 0;
+                self.planet_index = 1;
+            }
+            CinematicScene::BorealisRings => {
+                self.system_index = 0;
+                self.planet_index = 3;
+            }
+            CinematicScene::PyrosMagma => {
+                self.system_index = 0;
+                self.planet_index = 0;
+            }
+            CinematicScene::TitanisMoonrise => {
+                self.system_index = 0;
+                self.planet_index = 5;
+            }
+            CinematicScene::VesperaBiolum => {
+                self.system_index = 1;
+                self.planet_index = 0;
+            }
+            CinematicScene::GalaxyPanorama => {
+                self.system_index = 0;
+                self.planet_index = 1;
+            }
+        }
+    }
+
+    pub fn take_manual_control(&mut self) {
+        if self.mode != CameraMode::Manual {
+            // Sync spherical orbit state from current camera position so handoff is 100% seamless with ZERO jump!
+            let r = self.cam_rel_planet.length().max(1.002);
+            let dir = self.cam_rel_planet / r;
+            self.alt_radii = (r - 1.0).max(0.002);
+            self.target_alt_radii = self.alt_radii;
+            self.pitch = dir.y.clamp(-0.999, 0.999).asin();
+            self.target_pitch = self.pitch;
+            self.yaw = dir.z.atan2(dir.x);
+            self.target_yaw = self.yaw;
+            // Estimate current horizon pitch tilt
+            let to_center = -dir;
+            let pitch_up = self.cam_forward.dot(dir).clamp(-1.0, 1.0);
+            let forward_align = self.cam_forward.dot(to_center);
+            self.horizon_pitch = if forward_align < 0.7 {
+                (0.75 + pitch_up * 0.5).clamp(0.0, 1.38)
+            } else {
+                0.0
+            };
+            self.target_horizon_pitch = self.horizon_pitch;
+            self.roll = 0.0;
+            self.mode = CameraMode::Manual;
+            self.warp = None;
+        }
+    }
+
+    pub fn warp_to(&mut self, system_index: usize, planet_index: usize, dest_alt_radii: f64, universe: &GalaxyUniverse) {
+        let sys_idx = system_index.min(universe.systems.len().saturating_sub(1));
+        let p_idx = planet_index.min(universe.systems[sys_idx].planets.len().saturating_sub(1));
+
+        self.take_manual_control();
+
+        let changing_system = sys_idx != self.system_index;
+        let changing_planet = p_idx != self.planet_index;
+
+        let peak_alt = if changing_system {
+            24_000.0 // Pull out into spiral galaxy view before diving into new star system!
+        } else if changing_planet {
+            (self.alt_radii.max(dest_alt_radii) * 2.2).clamp(32.0, 140.0)
+        } else {
+            self.alt_radii.max(dest_alt_radii)
+        };
+
+        let duration = if changing_system {
+            6.8
+        } else if changing_planet {
+            3.6
+        } else {
+            2.4
+        };
+
+        // Pick a scenic sunlit angle for arrival
+        let sys = &universe.systems[sys_idx];
+        let planet = &sys.planets[p_idx];
+        let pos_au = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let sun_dir = (-pos_au).normalize_or_zero();
+        // Arrive ~55 degrees from sub-solar point (dramatic terminator + sunlit hemisphere)
+        let arrival_yaw = sun_dir.z.atan2(sun_dir.x) + 0.92;
+        let arrival_pitch = 0.24;
+
+        self.warp = Some(WarpState {
+            from_system: self.system_index,
+            from_planet: self.planet_index,
+            to_system: sys_idx,
+            to_planet: p_idx,
+            from_alt: self.alt_radii.max(0.002),
+            to_alt: dest_alt_radii.clamp(0.005, 36_000.0),
+            from_yaw: self.yaw,
+            to_yaw: arrival_yaw,
+            from_pitch: self.pitch,
+            to_pitch: arrival_pitch,
+            elapsed: 0.0,
+            duration,
+            peak_alt,
+            switched: false,
+        });
+        self.mode = CameraMode::Warp;
+    }
+
+    /// Preset seamless zoom levels on the currently focused body.
+    /// `level`: 0 = Surface Skim, 1 = Low Orbit, 2 = Star System, 3 = Spiral Galaxy.
+    pub fn zoom_to_preset(&mut self, level: u32, universe: &GalaxyUniverse) {
+        let planet = &universe.systems[self.system_index].planets[self.planet_index];
+        let dest_alt = match level {
+            0 => {
+                if planet.archetype == PlanetArchetype::GasGiant {
+                    0.85
+                } else {
+                    0.012
+                }
+            }
+            1 => 2.1,
+            2 => 95.0,
+            _ => 29_000.0,
+        };
+        self.warp_to(self.system_index, self.planet_index, dest_alt, universe);
+    }
+
+    pub fn on_pointer_drag(&mut self, dx: f64, dy: f64, right_button: bool) {
+        self.take_manual_control();
+        if right_button {
+            // Pitch horizon look angle when skimming over surfaces
+            self.target_horizon_pitch = (self.target_horizon_pitch - dy * 0.0045).clamp(-0.15, 1.48);
+            self.target_yaw += dx * 0.003;
+            return;
+        }
+        // Adapt angular sensitivity smoothly so dragging near a planet surface glides over continents smoothly
+        let scale = (self.alt_radii / (self.alt_radii + 0.35)).clamp(0.012, 1.0);
+        self.target_yaw += dx * 0.0052 * scale;
+        self.target_pitch = (self.target_pitch + dy * 0.0048 * scale).clamp(-1.48, 1.48);
+    }
+
+    pub fn on_wheel(&mut self, delta_y: f64) {
+        self.take_manual_control();
+        // Pure logarithmic zoom: smooth & constant perceptual speed across 7 orders of magnitude!
+        let factor = (delta_y * 0.00145).clamp(-0.45, 0.45).exp();
+        self.target_alt_radii = (self.target_alt_radii * factor).clamp(0.0035, 42_000.0);
+    }
+
+    pub fn set_key(&mut self, bit: u32, down: bool) {
+        if down {
+            self.key_mask |= bit;
+            if self.mode == CameraMode::Cinematic || self.mode == CameraMode::Warp {
+                self.take_manual_control();
+            }
+        } else {
+            self.key_mask &= !bit;
+        }
+    }
+
+    pub fn update(&mut self, dt_raw: f64, universe: &GalaxyUniverse) {
+        let dt = dt_raw.clamp(0.0001, 0.1);
+        self.real_time += dt;
+        if !self.paused {
+            self.sim_time += dt * self.time_scale;
+        }
+
+        self.last_cam_rel = self.cam_rel_planet;
+
+        match self.mode {
+            CameraMode::Manual => self.update_manual(dt, universe),
+            CameraMode::Warp => self.update_warp(dt, universe),
+            CameraMode::Cinematic => self.update_cinematic(dt, universe),
+        }
+
+        // Smooth instantaneous speed estimate for telemetry HUD
+        let planet = &universe.systems[self.system_index].planets[self.planet_index];
+        let delta_r = (self.cam_rel_planet - self.last_cam_rel).length();
+        let inst_km_s = (delta_r * planet.radius_km) / dt.max(0.001);
+        self.prev_speed_km_s = self.prev_speed_km_s * 0.85 + inst_km_s * 0.15;
+    }
+
+    fn update_manual(&mut self, dt: f64, universe: &GalaxyUniverse) {
+        let planet = &universe.systems[self.system_index].planets[self.planet_index];
+
+        // WASD / QE keyboard navigation (speed scales smoothly with altitude!)
+        let boost = if (self.key_mask & 64) != 0 { 2.8 } else { 1.0 };
+        let surface_ang_speed = (self.alt_radii * 0.55).clamp(0.008, 1.35) * boost;
+
+        if (self.key_mask & 1) != 0 {
+            // W: zoom in / move forward
+            self.target_alt_radii = (self.target_alt_radii * (-1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+        }
+        if (self.key_mask & 2) != 0 {
+            // S: zoom out / pull back
+            self.target_alt_radii = (self.target_alt_radii * (1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+        }
+        if (self.key_mask & 4) != 0 {
+            // A: glide left
+            self.target_yaw -= surface_ang_speed * dt;
+        }
+        if (self.key_mask & 8) != 0 {
+            // D: glide right
+            self.target_yaw += surface_ang_speed * dt;
+        }
+        if (self.key_mask & 16) != 0 {
+            // Q: glide south / pitch down
+            self.target_pitch = (self.target_pitch - surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
+        }
+        if (self.key_mask & 32) != 0 {
+            // E: glide north / pitch up
+            self.target_pitch = (self.target_pitch + surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
+        }
+
+        let smooth = 1.0 - (-9.5 * dt).exp();
+        // Interpolate altitude in log space for butter-smooth zoom deceleration!
+        let log_cur = self.alt_radii.max(0.001).ln();
+        let log_tgt = self.target_alt_radii.max(0.001).ln();
+        self.alt_radii = (log_cur + (log_tgt - log_cur) * smooth).exp();
+        self.yaw += (self.target_yaw - self.yaw) * smooth;
+        self.pitch += (self.target_pitch - self.pitch) * smooth;
+
+        // Auto-tilt camera smoothly toward the horizon as you descend near a planet's surface!
+        let auto_horizon = (1.0 - smoothstep(0.008, 0.32, self.alt_radii)) * 1.18;
+        let desired_horizon = (auto_horizon + self.target_horizon_pitch).clamp(-0.15, 1.45);
+        self.horizon_pitch += (desired_horizon - self.horizon_pitch) * smooth;
+        self.roll += (0.0 - self.roll) * smooth;
+
+        // Smooth terrain-following clearance so manual low-altitude flight glides rather than bumps
+        let dir = spherical_dir(self.yaw, self.pitch);
+        let min_alt = compute_min_clearance(planet, self.sim_time, dir);
+        if self.alt_radii < min_alt {
+            let lift = 1.0 - (-8.0 * dt).exp();
+            self.alt_radii += (min_alt - self.alt_radii) * lift;
+            self.alt_radii = self.alt_radii.max(min_alt - 0.0014);
+            self.target_alt_radii = self.target_alt_radii.max(min_alt);
+        }
+
+        self.apply_spherical_pose(dir, 1.0 + self.alt_radii, self.horizon_pitch, self.roll);
+    }
+
+    fn update_warp(&mut self, dt: f64, universe: &GalaxyUniverse) {
+        let Some(mut w) = self.warp.take() else {
+            self.mode = CameraMode::Manual;
+            return;
+        };
+        w.elapsed += dt;
+        let t = (w.elapsed / w.duration).clamp(0.0, 1.0);
+        let ease = smoothstep(0.0, 1.0, t);
+
+        if w.from_system != w.to_system || w.from_planet != w.to_planet {
+            // Two-leg arc: pull out smoothly to peak_alt, swap target at midpoint, dive into destination!
+            if t < 0.5 {
+                let u = smoothstep(0.0, 1.0, t * 2.0);
+                self.alt_radii = (w.from_alt.ln() * (1.0 - u) + w.peak_alt.ln() * u).exp();
+                self.yaw = w.from_yaw + u * 0.45;
+                self.pitch = w.from_pitch * (1.0 - u) + 0.55 * u;
+            } else {
+                if !w.switched {
+                    self.system_index = w.to_system;
+                    self.planet_index = w.to_planet;
+                    w.switched = true;
+                }
+                let u = smoothstep(0.0, 1.0, (t - 0.5) * 2.0);
+                self.alt_radii = (w.peak_alt.ln() * (1.0 - u) + w.to_alt.ln() * u).exp();
+                self.yaw = w.to_yaw - (1.0 - u) * 0.55;
+                self.pitch = 0.55 * (1.0 - u) + w.to_pitch * u;
+            }
+        } else {
+            self.alt_radii = (w.from_alt.ln() * (1.0 - ease) + w.to_alt.ln() * ease).exp();
+            self.yaw = w.from_yaw + (w.to_yaw - w.from_yaw) * ease;
+            self.pitch = w.from_pitch + (w.to_pitch - w.from_pitch) * ease;
+        }
+
+        let dir = spherical_dir(self.yaw, self.pitch);
+        let planet = &universe.systems[self.system_index].planets[self.planet_index];
+        let min_alt = compute_min_clearance(planet, self.sim_time, dir);
+        self.alt_radii = self.alt_radii.max(min_alt);
+        let auto_horizon = (1.0 - smoothstep(0.008, 0.28, self.alt_radii)) * 1.18;
+        self.horizon_pitch = auto_horizon;
+        self.apply_spherical_pose(dir, 1.0 + self.alt_radii, self.horizon_pitch, 0.0);
+
+        if t >= 1.0 {
+            self.target_alt_radii = self.alt_radii;
+            self.target_yaw = self.yaw;
+            self.target_pitch = self.pitch;
+            self.target_horizon_pitch = 0.0;
+            self.mode = CameraMode::Manual;
+        } else {
+            self.warp = Some(w);
+        }
+    }
+
+    fn update_cinematic(&mut self, dt: f64, universe: &GalaxyUniverse) {
+        self.cinematic_time += dt;
+        let t = self.cinematic_time;
+
+        match self.cinematic_scene {
+            CinematicScene::GrandOdyssey => self.eval_grand_odyssey(t, dt, universe),
+            CinematicScene::AureliaCanyon => {
+                self.system_index = 0;
+                self.planet_index = 1;
+                self.cinematic_caption =
+                    "Aurelia Prime · Skimming sunlit Alpine ridges & coastal fjords".into();
+                self.eval_surface_flyover(universe, t, dt, 0.0052, 0.16, 0.016, 0.032, -0.15);
+            }
+            CinematicScene::BorealisRings => {
+                self.system_index = 0;
+                self.planet_index = 3;
+                self.cinematic_caption =
+                    "Borealis IX · Gliding over sapphire ice ridges beneath planetary rings".into();
+                self.eval_ringed_surface_flyover(universe, t, dt);
+            }
+            CinematicScene::PyrosMagma => {
+                self.system_index = 0;
+                self.planet_index = 0;
+                self.cinematic_caption =
+                    "Pyros IV · Banking through volcanic ash over glowing magma fissures".into();
+                self.eval_surface_flyover(universe, t, dt, 0.0055, 0.06, 0.017, 0.035, -0.17);
+            }
+            CinematicScene::TitanisMoonrise => {
+                self.system_index = 0;
+                self.planet_index = 5;
+                self.cinematic_caption =
+                    "Titanis · Cratered horizon skim with giant ringed Hyperion towering overhead".into();
+                self.eval_moonrise_flyover(universe, t, dt);
+            }
+            CinematicScene::VesperaBiolum => {
+                self.system_index = 1;
+                self.planet_index = 0;
+                self.cinematic_caption =
+                    "Vespera II · Crossing the violet dusk terminator into glowing bio-valleys".into();
+                self.eval_surface_flyover(universe, t, dt, 0.0054, -0.05, 0.016, 0.030, -0.15);
+            }
+            CinematicScene::GalaxyPanorama => {
+                self.system_index = 0;
+                self.planet_index = 1;
+                self.gimbal_active = false;
+                self.cinematic_caption =
+                    "Barred Spiral Galaxy · 110,000 stars & ionized H-II star-forming arms".into();
+                let alt = 28_000.0 + (t * 0.12).sin() * 6_500.0;
+                let yaw = t * 0.065 + 0.5;
+                let pitch = 0.52 + (t * 0.18).sin() * 0.22;
+                let dir = spherical_dir(yaw, pitch);
+                self.alt_radii = alt;
+                self.apply_spherical_pose(dir, 1.0 + alt, 0.0, 0.0);
+            }
+        }
+    }
+
+    /// Choreographed flagship sequence:
+    /// 0–9s: Spiral Galaxy sweep -> 9–20s: Continuous plunge into Helios Prime & Aurelia orbit ->
+    /// 20–28s: Atmospheric entry & cloud deck plunge -> 28–52s: Aurelia sunset canyon flyover ->
+    /// 52–72s: Borealis IX ring-shadow skim -> 72–90s: Pyros IV magma run ->
+    /// 90–108s: Titanis moonrise under Hyperion -> 108–126s: Vespera II bioluminescent dusk -> loop!
+    fn eval_grand_odyssey(&mut self, t_total: f64, dt: f64, universe: &GalaxyUniverse) {
+        let cycle = t_total % 126.0;
+
+        if cycle < 9.0 {
+            self.system_index = 0;
+            self.planet_index = 1;
+            self.gimbal_active = false;
+            let u = cycle / 9.0;
+            self.cinematic_caption =
+                "Grand Odyssey · Sweeping 95,000 light-years above the Spiral Galaxy".into();
+            let alt = (34_000.0_f64.ln() * (1.0 - u) + 14_000.0_f64.ln() * u).exp();
+            let yaw = 0.4 + u * 0.55;
+            let pitch = 0.62 - u * 0.12;
+            self.alt_radii = alt;
+            self.apply_spherical_pose(spherical_dir(yaw, pitch), 1.0 + alt, 0.0, 0.0);
+        } else if cycle < 20.0 {
+            self.system_index = 0;
+            self.planet_index = 1;
+            self.gimbal_active = false;
+            let u = smoothstep(0.0, 1.0, (cycle - 9.0) / 11.0);
+            if u < 0.52 {
+                self.cinematic_caption =
+                    "Approaching Orion Spur · Entering Helios Prime star system".into();
+            } else {
+                self.cinematic_caption =
+                    "Helios Prime · Closing on Aurelia Prime orbital horizon".into();
+            }
+            let alt = (14_000.0_f64.ln() * (1.0 - u) + 1.65_f64.ln() * u).exp();
+            let sys = &universe.systems[0];
+            let p_pos = sys.planets[1].orbital_position_au(self.sim_time, &sys.planets);
+            let sun_dir = (-p_pos).normalize_or_zero();
+            let target_yaw = sun_dir.z.atan2(sun_dir.x) + 1.05;
+            let yaw = 0.95 * (1.0 - u) + target_yaw * u;
+            let pitch = 0.50 * (1.0 - u) + 0.18 * u;
+            self.alt_radii = alt;
+            self.apply_spherical_pose(spherical_dir(yaw, pitch), 1.0 + alt, 0.0, 0.0);
+        } else if cycle < 29.0 {
+            // Seamless atmospheric dive from high orbit (1.65 radii) straight down into surface flyover!
+            self.system_index = 0;
+            self.planet_index = 1;
+            let u = smoothstep(0.0, 1.0, (cycle - 20.0) / 9.0);
+            self.cinematic_caption =
+                "Aurelia Prime · Piercing upper atmosphere & descending through cloud deck".into();
+
+            let fly_alt = (1.65_f64.ln() * (1.0 - u) + 0.0052_f64.ln() * u).exp();
+            let look_horizon = smoothstep(0.25, 0.95, u);
+            self.eval_surface_descent_blend(universe, cycle - 20.0, dt, fly_alt, look_horizon, 0.16);
+        } else if cycle < 52.0 {
+            self.system_index = 0;
+            self.planet_index = 1;
+            self.cinematic_caption =
+                "Aurelia Prime · Low-altitude sunset ridge & archipelago flyover".into();
+            self.eval_surface_flyover(universe, cycle - 20.0, dt, 0.0052, 0.16, 0.016, 0.032, -0.15);
+        } else if cycle < 72.0 {
+            self.system_index = 0;
+            self.planet_index = 3;
+            self.cinematic_caption =
+                "Borealis IX · Skimming fractured sapphire glaciers under icy rings".into();
+            self.eval_ringed_surface_flyover(universe, cycle - 52.0, dt);
+        } else if cycle < 90.0 {
+            self.system_index = 0;
+            self.planet_index = 0;
+            self.cinematic_caption =
+                "Pyros IV · Banking across glowing molten lava calderas & obsidian peaks".into();
+            self.eval_surface_flyover(universe, cycle - 72.0, dt, 0.0055, 0.06, 0.017, 0.035, -0.17);
+        } else if cycle < 108.0 {
+            self.system_index = 0;
+            self.planet_index = 5;
+            self.cinematic_caption =
+                "Titanis · Horizon moonrise with giant ringed Hyperion filling the sky".into();
+            self.eval_moonrise_flyover(universe, cycle - 90.0, dt);
+        } else {
+            self.system_index = 1;
+            self.planet_index = 0;
+            self.cinematic_caption =
+                "Cygnus Vela / Vespera II · Twilight glide over bioluminescent alien canyons".into();
+            self.eval_surface_flyover(universe, cycle - 108.0, dt, 0.0054, -0.05, 0.016, 0.030, -0.15);
+        }
+    }
+
+    /// Stabilized IMAX-style cinema gimbal filter: smooths altitude over a wide ridge corridor
+    /// (climbing smoothly for peaks, descending very gently over valleys) and eliminates high-frequency pitch wobble.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_stabilized_gimbal(
+        &mut self,
+        dt: f64,
+        dir_now: DVec3,
+        raw_ground_r: f64,
+        desired_r: f64,
+        desired_forward: DVec3,
+        desired_up: DVec3,
+        min_floor_clearance: f64,
+    ) {
+        let key = (self.system_index, self.planet_index);
+        if !self.gimbal_active || self.gimbal_planet != key {
+            self.gimbal_active = true;
+            self.gimbal_planet = key;
+            self.gimbal_radius = desired_r.max(raw_ground_r + min_floor_clearance);
+            self.gimbal_forward = desired_forward.normalize();
+            self.gimbal_up = desired_up.normalize();
+        } else {
+            // Asymmetric altitude damping: climb smoothly for ridges, float gently over valleys
+            let alt_rate = if desired_r > self.gimbal_radius { 2.0 } else { 0.45 };
+            let alpha_r = 1.0 - (-alt_rate * dt).exp();
+            self.gimbal_radius += (desired_r - self.gimbal_radius) * alpha_r;
+            // Never clip into terrain beneath us
+            self.gimbal_radius = self.gimbal_radius.max(raw_ground_r + min_floor_clearance);
+
+            // Smooth camera gimbal orientation (zero terrain-frequency jitter!)
+            let alpha_rot = 1.0 - (-2.8 * dt).exp();
+            self.gimbal_forward = (self.gimbal_forward + (desired_forward - self.gimbal_forward) * alpha_rot)
+                .normalize_or_zero();
+            self.gimbal_up = (self.gimbal_up + (desired_up - self.gimbal_up) * alpha_rot)
+                .normalize_or_zero();
+        }
+
+        let right = self.gimbal_forward.cross(self.gimbal_up).normalize_or_zero();
+        let up = right.cross(self.gimbal_forward).normalize_or_zero();
+
+        self.cam_rel_planet = dir_now * self.gimbal_radius;
+        self.cam_forward = self.gimbal_forward;
+        self.cam_up = up;
+        self.cam_right = right;
+        self.alt_radii = (self.gimbal_radius - 1.0).max(0.002);
+    }
+
+    /// Stabilized, horizon-locked cinematic flyover tracking along the golden terminator!
+    #[allow(clippy::too_many_arguments)]
+    fn eval_surface_flyover(
+        &mut self,
+        universe: &GalaxyUniverse,
+        t: f64,
+        dt: f64,
+        clearance: f64,
+        sun_bias: f64,
+        angular_speed: f64,
+        bank_amp: f64,
+        pitch_down_rad: f64,
+    ) {
+        let sys = &universe.systems[self.system_index];
+        let planet = &sys.planets[self.planet_index];
+        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let sun_world = (-p_pos).normalize_or_zero();
+        let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+
+        let ref_up = if sun_world.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let e1 = sun_world.cross(ref_up).normalize();
+        let e2 = e1.cross(sun_world).normalize();
+
+        let track_dir = |s: f64| -> DVec3 {
+            let theta = s * angular_speed + 0.85;
+            let meander = (s * 0.14).sin() * 0.06;
+            (e1 * theta.cos() + e2 * theta.sin() + sun_world * (sun_bias + meander)).normalize()
+        };
+
+        let dir_now = track_dir(t);
+        let dir_ahead = track_dir(t + 1.5);
+
+        // Sample a 7-point wide corridor along the flight path so the ridge-clearance envelope is velvety smooth!
+        let local_now = rot_d.transpose() * dir_now;
+        let r_now = surface_radius_norm(planet, local_now);
+        let mut envelope_r = r_now;
+        for step_idx in 1..=6 {
+            let probe = track_dir(t + (step_idx as f64) * 0.45);
+            let r_probe = surface_radius_norm(planet, rot_d.transpose() * probe);
+            envelope_r = envelope_r.max(r_probe);
+        }
+        let desired_r = envelope_r + clearance;
+
+        // Pure mathematical tangent direction on the unit sphere (ZERO high-frequency terrain pitch noise!)
+        let up_radial = dir_now;
+        let tangent = (dir_ahead - up_radial * dir_ahead.dot(up_radial)).normalize();
+        let desired_forward = (tangent * pitch_down_rad.cos() + up_radial * pitch_down_rad.sin()).normalize();
+
+        let right_base = desired_forward.cross(up_radial).normalize();
+        let up_base = right_base.cross(desired_forward).normalize();
+        let bank = (t * 0.14).cos() * bank_amp;
+        let desired_up = (up_base * bank.cos() + right_base * bank.sin()).normalize();
+
+        self.apply_stabilized_gimbal(
+            dt,
+            dir_now,
+            r_now,
+            desired_r,
+            desired_forward,
+            desired_up,
+            clearance * 0.55,
+        );
+    }
+
+    /// Blends smoothly from orbital gaze down to horizon-skimming surface flyover during atmospheric entry!
+    fn eval_surface_descent_blend(
+        &mut self,
+        universe: &GalaxyUniverse,
+        t: f64,
+        dt: f64,
+        alt_above_terrain: f64,
+        horizon_blend: f64,
+        sun_bias: f64,
+    ) {
+        let sys = &universe.systems[self.system_index];
+        let planet = &sys.planets[self.planet_index];
+        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let sun_world = (-p_pos).normalize_or_zero();
+        let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+
+        let ref_up = if sun_world.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let e1 = sun_world.cross(ref_up).normalize();
+        let e2 = e1.cross(sun_world).normalize();
+
+        let track_dir = |s: f64| -> DVec3 {
+            let theta = s * 0.016 + 0.85;
+            let meander = (s * 0.14).sin() * 0.06;
+            (e1 * theta.cos() + e2 * theta.sin() + sun_world * (sun_bias + meander)).normalize()
+        };
+
+        let dir_now = track_dir(t);
+        let dir_ahead = track_dir(t + 1.5);
+        let r_now = surface_radius_norm(planet, rot_d.transpose() * dir_now);
+
+        let up_radial = dir_now;
+        let tangent = (dir_ahead - up_radial * dir_ahead.dot(up_radial)).normalize();
+        let flyover_fwd = (tangent * (-0.15_f64).cos() + up_radial * (-0.15_f64).sin()).normalize();
+        let orbital_fwd = -up_radial;
+        let desired_forward = (orbital_fwd * (1.0 - horizon_blend) + flyover_fwd * horizon_blend).normalize();
+
+        let up_hint = if horizon_blend < 0.2 {
+            DVec3::Y
+        } else {
+            (DVec3::Y * (1.0 - horizon_blend) + up_radial * horizon_blend).normalize()
+        };
+        let right = desired_forward.cross(up_hint).normalize_or_zero();
+        let desired_up = right.cross(desired_forward).normalize_or_zero();
+
+        self.apply_stabilized_gimbal(
+            dt,
+            dir_now,
+            r_now,
+            r_now + alt_above_terrain,
+            desired_forward,
+            desired_up,
+            0.003,
+        );
+    }
+
+    /// Dedicated flyover for ringed worlds (like Borealis IX): flies smoothly at mid-latitude gazing toward
+    /// the equatorial plane so the colossal sunlit ice rings arch right across the sky above the glaciers!
+    fn eval_ringed_surface_flyover(&mut self, universe: &GalaxyUniverse, t: f64, dt: f64) {
+        let sys = &universe.systems[self.system_index];
+        let planet = &sys.planets[self.planet_index];
+        let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+
+        let local_track = |s: f64| -> DVec3 {
+            let lon = s * 0.018 + 1.1;
+            let lat = 0.54 + (s * 0.12).sin() * 0.04;
+            DVec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin()).normalize()
+        };
+
+        let local_now = local_track(t);
+        let r_now = surface_radius_norm(planet, local_now);
+        let mut envelope_r = r_now;
+        for step_idx in 1..=6 {
+            let r_probe = surface_radius_norm(planet, local_track(t + (step_idx as f64) * 0.45));
+            envelope_r = envelope_r.max(r_probe);
+        }
+        let clearance = 0.0052;
+        let desired_r = envelope_r + clearance;
+
+        // Smooth tangent heading slightly toward the equator so the rings span across the upper sky
+        let lon_ahead = t * 0.018 + 1.1 + 0.08;
+        let lat_ahead: f64 = 0.34;
+        let local_ahead = DVec3::new(
+            lat_ahead.cos() * lon_ahead.cos(),
+            lat_ahead.sin(),
+            lat_ahead.cos() * lon_ahead.sin(),
+        )
+        .normalize();
+
+        let dir_now = (rot_d * local_now).normalize();
+        let dir_ahead = (rot_d * local_ahead).normalize();
+        let tangent = (dir_ahead - dir_now * dir_ahead.dot(dir_now)).normalize();
+        let pitch_rad = -0.04_f64;
+        let desired_forward = (tangent * pitch_rad.cos() + dir_now * pitch_rad.sin()).normalize();
+
+        let right_base = desired_forward.cross(dir_now).normalize();
+        let up_base = right_base.cross(desired_forward).normalize();
+        let bank = (t * 0.12).cos() * 0.028;
+        let desired_up = (up_base * bank.cos() + right_base * bank.sin()).normalize();
+
+        self.apply_stabilized_gimbal(
+            dt,
+            dir_now,
+            r_now,
+            desired_r,
+            desired_forward,
+            desired_up,
+            clearance * 0.55,
+        );
+    }
+
+    /// Special scene on moon Titanis: skims cratered horizon while keeping giant ringed Hyperion framed in the sky!
+    fn eval_moonrise_flyover(&mut self, universe: &GalaxyUniverse, t: f64, dt: f64) {
+        let sys = &universe.systems[self.system_index];
+        let moon = &sys.planets[self.planet_index];
+        let moon_pos = moon.orbital_position_au(self.sim_time, &sys.planets);
+        let parent_pos = moon
+            .parent_index
+            .map(|idx| sys.planets[idx].orbital_position_au(self.sim_time, &sys.planets))
+            .unwrap_or(DVec3::ZERO);
+
+        let to_giant = (parent_pos - moon_pos).normalize_or_zero();
+        let ref_up = if to_giant.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let side = to_giant.cross(ref_up).normalize();
+        let up_plane = side.cross(to_giant).normalize();
+
+        let sweep = (t * 0.045).sin() * 0.24;
+        let limb_dir = (up_plane * 0.92 + side * sweep - to_giant * 0.28).normalize();
+        let rot_d = planet_rotation_mat3_d(moon, self.sim_time);
+        let r_ground = surface_radius_norm(moon, rot_d.transpose() * limb_dir);
+        let desired_r = r_ground + 0.014;
+
+        let desired_forward = (to_giant * 0.94 + up_plane * 0.12 + side * (sweep * 0.18)).normalize();
+        let right = desired_forward.cross(limb_dir).normalize();
+        let desired_up = right.cross(desired_forward).normalize();
+
+        self.apply_stabilized_gimbal(
+            dt,
+            limb_dir,
+            r_ground,
+            desired_r,
+            desired_forward,
+            desired_up,
+            0.008,
+        );
+    }
+
+    fn apply_spherical_pose(&mut self, dir: DVec3, radius: f64, horizon_pitch: f64, roll: f64) {
+        self.cam_rel_planet = dir * radius;
+        let to_center = -dir;
+
+        let world_up = DVec3::Y;
+        let east = world_up.cross(dir).normalize_or_zero();
+        let north = if east.length_squared() < 1e-6 {
+            DVec3::X
+        } else {
+            dir.cross(east).normalize()
+        };
+
+        // Tilt camera smoothly from looking down at planet center (`horizon_pitch = 0`)
+        // to gazing straight along the curved horizon (`horizon_pitch = ~1.25`)!
+        let forward = (to_center * horizon_pitch.cos() + north * horizon_pitch.sin()).normalize();
+        let up_base = if horizon_pitch > 0.2 {
+            // Near surface, align camera "up" with local radial planet zenith
+            let blend = smoothstep(0.2, 0.85, horizon_pitch);
+            (north * (1.0 - blend) + dir * blend).normalize()
+        } else {
+            north
+        };
+        let right_base = forward.cross(up_base).normalize();
+        let up_ortho = right_base.cross(forward).normalize();
+
+        self.cam_up = (up_ortho * roll.cos() + right_base * roll.sin()).normalize();
+        self.cam_right = forward.cross(self.cam_up).normalize();
+        self.cam_forward = forward;
+    }
+
+    pub fn build_render_frame(&self, width: i32, height: i32) -> RenderFrame {
+        RenderFrame {
+            width,
+            height,
+            sim_time: self.sim_time,
+            real_time: self.real_time,
+            system_index: self.system_index,
+            planet_index: self.planet_index,
+            cam_rel_planet_radii: self.cam_rel_planet,
+            cam_forward: self.cam_forward,
+            cam_up: self.cam_up,
+            cam_right: self.cam_right,
+            fov_y_rad: self.fov_y_rad,
+            show_orbits: self.show_orbits,
+            bloom_strength: self.bloom_strength,
+        }
+    }
+
+    pub fn telemetry(
+        &self,
+        universe: &GalaxyUniverse,
+        active_patches: usize,
+        max_lod_depth: u8,
+    ) -> Telemetry {
+        let sys = &universe.systems[self.system_index];
+        let planet = &sys.planets[self.planet_index];
+        let r_au = planet_visual_radius_au(planet);
+        let p_pos = planet.orbital_position_au(self.sim_time, &sys.planets);
+        let cam_au = p_pos + self.cam_rel_planet * r_au;
+        let dist_star_au = cam_au.length();
+
+        let (scale_regime, altitude_display) = if dist_star_au > 6.5 {
+            let excess = (dist_star_au - 4.0).max(0.0);
+            let ly = excess.powf(1.55) * 4.5;
+            let disp = if ly >= 1_000.0 {
+                format!("{:.1} kly", ly / 1_000.0)
+            } else {
+                format!("{:.0} ly", ly)
+            };
+            ("Galactic Sector".to_string(), disp)
+        } else if self.alt_radii > 22.0 {
+            ("Star System".to_string(), format!("{:.2} AU", dist_star_au))
+        } else if self.alt_radii > 0.14 {
+            let km = self.alt_radii * planet.radius_km;
+            let disp = if km >= 1_000.0 {
+                format!("{:.0} km", km)
+            } else {
+                format!("{:.1} km", km)
+            };
+            ("Planetary Orbit".to_string(), disp)
+        } else {
+            // Compute actual height above local terrain
+            let dir = self.cam_rel_planet.normalize_or_zero();
+            let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+            let ground_r = surface_radius_norm(planet, rot_d.transpose() * dir);
+            let agl_km = ((self.cam_rel_planet.length() - ground_r).max(0.0)) * planet.radius_km;
+            let disp = if agl_km < 1.0 {
+                format!("{:.0} m AGL", agl_km * 1_000.0)
+            } else {
+                format!("{:.1} km AGL", agl_km)
+            };
+            ("Atmospheric Surface".to_string(), disp)
+        };
+
+        let speed_display = if dist_star_au > 14.0 {
+            format!("{:.0} c", (self.prev_speed_km_s / 300.0).max(1.0))
+        } else if self.prev_speed_km_s >= 1_000.0 {
+            format!("{:.1} Mm/s", self.prev_speed_km_s / 1_000.0)
+        } else {
+            format!("{:.1} km/s", self.prev_speed_km_s)
+        };
+
+        let log_min = 0.0035_f64.ln();
+        let log_max = 38_000.0_f64.ln();
+        let zoom_progress = ((self.alt_radii.clamp(0.0035, 38_000.0).ln() - log_min) / (log_max - log_min))
+            .clamp(0.0, 1.0);
+
+        let mode_str = match self.mode {
+            CameraMode::Manual => "manual",
+            CameraMode::Warp => "warp",
+            CameraMode::Cinematic => "cinematic",
+        };
+
+        Telemetry {
+            system_index: self.system_index,
+            system_name: sys.name.clone(),
+            sector_name: sys.sector.clone(),
+            planet_index: self.planet_index,
+            planet_name: planet.name.clone(),
+            planet_subtitle: planet.subtitle.clone(),
+            planet_archetype: planet.archetype.label().to_string(),
+            scale_regime,
+            altitude_display,
+            speed_display,
+            mode: mode_str.to_string(),
+            cinematic_id: if self.mode == CameraMode::Cinematic {
+                self.cinematic_scene as i32
+            } else {
+                -1
+            },
+            cinematic_caption: if self.mode == CameraMode::Cinematic {
+                self.cinematic_caption.clone()
+            } else if self.mode == CameraMode::Warp {
+                format!("Warping to {} / {}", sys.name, planet.name)
+            } else {
+                format!("Free Flight · {} ({})", planet.name, planet.archetype.label())
+            },
+            time_scale: self.time_scale,
+            paused: self.paused,
+            active_patches,
+            max_lod_depth,
+            zoom_progress,
+        }
+    }
+}
+
+fn spherical_dir(yaw: f64, pitch: f64) -> DVec3 {
+    let cp = pitch.cos();
+    DVec3::new(cp * yaw.cos(), pitch.sin(), cp * yaw.sin()).normalize()
+}
+
+fn compute_min_clearance(planet: &PlanetDef, sim_time: f64, world_dir: DVec3) -> f64 {
+    if planet.archetype == PlanetArchetype::GasGiant {
+        return 0.25;
+    }
+    let rot_d = planet_rotation_mat3_d(planet, sim_time);
+    let ground_r = surface_radius_norm(planet, rot_d.transpose() * world_dir);
+    (ground_r - 1.0) + 0.0038
+}

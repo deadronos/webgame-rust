@@ -1,0 +1,19 @@
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  base: "./",
+  server: {
+    port: 5173,
+    strictPort: false,
+    fs: {
+      allow: [".."],
+    },
+  },
+  build: {
+    target: "esnext",
+    sourcemap: true,
+  },
+  optimizeDeps: {
+    exclude: ["./src/wasm-pkg/galaxy_sim.js"],
+  },
+});

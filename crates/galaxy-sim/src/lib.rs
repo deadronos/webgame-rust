@@ -1,0 +1,141 @@
+mod camera;
+mod math;
+mod renderer;
+mod shaders;
+mod terrain;
+mod universe;
+
+use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
+use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
+
+use crate::camera::{CameraController, CinematicScene, all_scene_summaries};
+use crate::renderer::Renderer;
+use crate::universe::GalaxyUniverse;
+
+/// Primary WebAssembly handle exposed to TypeScript 7.
+#[wasm_bindgen]
+pub struct GalaxyEngine {
+    universe: GalaxyUniverse,
+    renderer: Renderer,
+    camera: CameraController,
+    width: i32,
+    height: i32,
+}
+
+#[wasm_bindgen]
+impl GalaxyEngine {
+    /// Initialize the Rust galaxy simulation & WebGL2 renderer bound to an HTML `<canvas>`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: HtmlCanvasElement) -> Result<GalaxyEngine, JsValue> {
+        console_error_panic_hook::set_once();
+
+        let opts = js_sys::Object::new();
+        js_sys::Reflect::set(&opts, &"antialias".into(), &false.into())?;
+        js_sys::Reflect::set(&opts, &"powerPreference".into(), &"high-performance".into())?;
+
+        let ctx = canvas
+            .get_context_with_context_options("webgl2", &opts)?
+            .ok_or_else(|| JsValue::from_str("WebGL2 is required for Aether Galaxy Simulation"))?
+            .dyn_into::<WebGl2RenderingContext>()?;
+
+        let universe = GalaxyUniverse::generate(2026_1224);
+        let renderer = Renderer::new(ctx, &universe).map_err(|e| JsValue::from_str(&e))?;
+        let camera = CameraController::new();
+
+        let width = (canvas.width() as i32).max(2);
+        let height = (canvas.height() as i32).max(2);
+
+        Ok(GalaxyEngine {
+            universe,
+            renderer,
+            camera,
+            width,
+            height,
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.width = (width as i32).max(2);
+        self.height = (height as i32).max(2);
+    }
+
+    /// Advance orbital physics, camera/cinematic splines, quadtree LOD, and render one frame.
+    pub fn tick(&mut self, dt_seconds: f64) -> Result<(), JsValue> {
+        self.camera.update(dt_seconds, &self.universe);
+        let frame = self.camera.build_render_frame(self.width, self.height);
+        self.renderer
+            .render(&self.universe, &frame)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Return the catalog of curated star systems and planets for the Navigator UI.
+    pub fn get_systems_catalog(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&self.universe.summaries())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Return the list of curated cinematic flyover scenes.
+    pub fn get_cinematic_scenes(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&all_scene_summaries())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Return live telemetry for the HUD (altitude, scale regime, active LOD patches, target info).
+    pub fn get_telemetry(&self) -> Result<JsValue, JsValue> {
+        let t = self.camera.telemetry(
+            &self.universe,
+            self.renderer.active_patches,
+            self.renderer.max_lod_depth,
+        );
+        serde_wasm_bindgen::to_value(&t).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    pub fn start_cinematic(&mut self, scene_id: u32) {
+        self.camera.start_cinematic(CinematicScene::from_id(scene_id));
+    }
+
+    pub fn exit_cinematic(&mut self) {
+        self.camera.take_manual_control();
+    }
+
+    /// Smoothly warp to a star system + planet at a specified altitude in planet radii (`0.012` = surface, `2.0` = orbit).
+    pub fn warp_to_body(&mut self, system_index: usize, planet_index: usize, dest_alt_radii: f64) {
+        self.camera
+            .warp_to(system_index, planet_index, dest_alt_radii, &self.universe);
+    }
+
+    /// Zoom smoothly to a scale preset on the focused body:
+    /// 0 = Surface Flyover, 1 = Planetary Orbit, 2 = Star System, 3 = Spiral Galaxy.
+    pub fn zoom_preset(&mut self, level: u32) {
+        self.camera.zoom_to_preset(level, &self.universe);
+    }
+
+    pub fn pointer_drag(&mut self, dx: f64, dy: f64, right_button: bool) {
+        self.camera.on_pointer_drag(dx, dy, right_button);
+    }
+
+    pub fn wheel_zoom(&mut self, delta_y: f64) {
+        self.camera.on_wheel(delta_y);
+    }
+
+    pub fn set_key_bit(&mut self, bit: u32, down: bool) {
+        self.camera.set_key(bit, down);
+    }
+
+    pub fn set_time_scale(&mut self, scale: f64) {
+        self.camera.time_scale = scale.clamp(0.0, 200.0);
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        self.camera.paused = paused;
+    }
+
+    pub fn set_show_orbits(&mut self, show: bool) {
+        self.camera.show_orbits = show;
+    }
+
+    pub fn set_bloom_strength(&mut self, strength: f32) {
+        self.camera.bloom_strength = strength.clamp(0.0, 1.5);
+    }
+}

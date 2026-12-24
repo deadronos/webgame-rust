@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AETHER · Seamless Rust Galaxy-to-Surface Simulation</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <canvas
+      id="galaxy-canvas"
+      aria-label="Interactive 3D galaxy and planet surface simulation"
+    ></canvas>
+
+    <!-- Minimal floating restore chip shown when HUD is hidden -->
+    <button
+      id="hud-restore-btn"
+      type="button"
+      class="hud-restore-chip"
+      aria-label="Show flight deck HUD"
+      hidden
+    >
+      Show HUD <kbd>H</kbd>
+    </button>
+
+    <div id="hud-root" class="hud-layer">
+      <!-- Top-Left Aerospace Telemetry -->
+      <header class="telemetry-panel glass-panel" aria-label="Current location telemetry">
+        <div class="telemetry-header">
+          <span class="brand-mark">AETHER</span>
+          <span id="regime-badge" class="regime-badge">Galactic Sector</span>
+        </div>
+        <h1 id="target-title" class="target-title">Aurelia Prime</h1>
+        <p id="target-subtitle" class="target-subtitle">Helios Prime · Orion Spur</p>
+        <dl class="telemetry-grid">
+          <div class="metric">
+            <dt>Altitude</dt>
+            <dd id="metric-altitude">—</dd>
+          </div>
+          <div class="metric">
+            <dt>Velocity</dt>
+            <dd id="metric-speed">—</dd>
+          </div>
+          <div class="metric">
+            <dt>Surface LOD</dt>
+            <dd id="metric-lod">Deep Space</dd>
+          </div>
+        </dl>
+      </header>
+
+      <!-- Top-Right Continuous Scale Gauge -->
+      <aside class="scale-panel glass-panel" aria-label="Seamless scale zoom indicator">
+        <div class="scale-labels">
+          <button type="button" class="scale-step" data-zoom="0">Surface</button>
+          <button type="button" class="scale-step" data-zoom="1">Orbit</button>
+          <button type="button" class="scale-step" data-zoom="2">System</button>
+          <button type="button" class="scale-step" data-zoom="3">Galaxy</button>
+        </div>
+        <div class="scale-track" aria-hidden="true">
+          <div id="scale-fill" class="scale-fill"></div>
+          <div id="scale-thumb" class="scale-thumb"></div>
+        </div>
+      </aside>
+
+      <!-- Bottom Cinematic Subtitle + Accessible Flight Deck Toolbar -->
+      <div class="bottom-dock">
+        <p id="cinematic-caption" class="cinematic-caption" aria-live="polite">
+          Initializing Rust/WASM multi-scale universe…
+        </p>
+
+        <div
+          id="flight-toolbar"
+          class="flight-toolbar glass-panel"
+          role="toolbar"
+          focusgroup="toolbar wrap"
+          aria-label="Galaxy simulation flight controls"
+          aria-controls="galaxy-canvas"
+        >
+          <div role="group" aria-label="Cinematic autopilot">
+            <button
+              id="btn-cinematic"
+              type="button"
+              class="tb-btn tb-accent"
+              aria-pressed="true"
+              title="Toggle cinematic autopilot (C)"
+            >
+              Cinematic
+            </button>
+            <button
+              id="btn-next-scene"
+              type="button"
+              class="tb-btn"
+              title="Next cinematic flyover (N)"
+            >
+              Next Scene
+            </button>
+          </div>
+
+          <span role="separator" aria-orientation="vertical"></span>
+
+          <div role="group" aria-label="Scale presets">
+            <button type="button" class="tb-btn" data-zoom="0" title="Dive to planet surface">
+              Surface
+            </button>
+            <button type="button" class="tb-btn" data-zoom="1" title="Planetary orbit view">
+              Orbit
+            </button>
+            <button type="button" class="tb-btn" data-zoom="2" title="Star system overview">
+              System
+            </button>
+            <button type="button" class="tb-btn" data-zoom="3" title="Full spiral galaxy">
+              Galaxy
+            </button>
+          </div>
+
+          <span role="separator" aria-orientation="vertical"></span>
+
+          <div role="group" aria-label="Simulation time and overlays">
+            <button
+              id="btn-pause"
+              type="button"
+              class="tb-btn"
+              aria-pressed="false"
+              title="Pause or resume orbital simulation (Space)"
+            >
+              Pause
+            </button>
+            <button
+              id="btn-orbits"
+              type="button"
+              class="tb-btn"
+              aria-pressed="true"
+              title="Toggle orbital path arcs (O)"
+            >
+              Orbits
+            </button>
+          </div>
+
+          <span role="separator" aria-orientation="vertical"></span>
+
+          <div role="group" aria-label="Navigation drawers">
+            <button
+              id="btn-atlas"
+              type="button"
+              class="tb-btn"
+              commandfor="atlas-popover"
+              command="toggle-popover"
+              title="Open Star Systems & Planet Atlas"
+            >
+              Atlas
+            </button>
+            <button
+              id="btn-scenes"
+              type="button"
+              class="tb-btn"
+              commandfor="cinema-popover"
+              command="toggle-popover"
+              title="Choose a curated cinematic flyover"
+            >
+              Scenes
+            </button>
+            <button
+              id="btn-settings"
+              type="button"
+              class="tb-btn"
+              commandfor="controls-dialog"
+              command="show-modal"
+              title="Flight controls & rendering settings"
+            >
+              Controls
+            </button>
+            <button
+              id="btn-hide-hud"
+              type="button"
+              class="tb-btn"
+              title="Hide HUD for pure cinema view (H)"
+            >
+              Hide HUD
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Accessible live status region outside the toolbar -->
+      <p id="a11y-status" role="status" class="sr-only"></p>
+    </div>
+
+    <!-- Star Atlas Popover -->
+    <section
+      id="atlas-popover"
+      popover
+      class="drawer-popover glass-panel"
+      aria-label="Star Systems Atlas"
+    >
+      <div class="popover-head">
+        <div>
+          <h2>Galactic Atlas</h2>
+          <p class="popover-sub">Seamless warp from any spiral arm down to planetary terrain</p>
+        </div>
+        <button
+          type="button"
+          class="icon-close"
+          commandfor="atlas-popover"
+          command="hide-popover"
+          aria-label="Close Galactic Atlas"
+        >
+          ✕
+        </button>
+      </div>
+      <div id="atlas-list" class="atlas-list"></div>
+    </section>
+
+    <!-- Cinematic Scenes Popover -->
+    <section
+      id="cinema-popover"
+      popover
+      class="drawer-popover glass-panel"
+      aria-label="Cinematic Flyover Scenes"
+    >
+      <div class="popover-head">
+        <div>
+          <h2>Cinematic Flyovers</h2>
+          <p class="popover-sub">Real-time Rust/WASM terrain-hugging camera choreography</p>
+        </div>
+        <button
+          type="button"
+          class="icon-close"
+          commandfor="cinema-popover"
+          command="hide-popover"
+          aria-label="Close Cinematic Scenes"
+        >
+          ✕
+        </button>
+      </div>
+      <div id="scene-list" class="scene-list"></div>
+    </section>
+
+    <!-- Controls & Rendering Settings Modal Dialog -->
+    <dialog
+      id="controls-dialog"
+      class="controls-dialog glass-panel"
+      aria-labelledby="controls-title"
+    >
+      <div class="popover-head">
+        <div>
+          <h2 id="controls-title">Flight Controls &amp; Rendering</h2>
+          <p class="popover-sub">Powered by Rust f64 Quadtree Terrain + WebGL2 HDR Bloom</p>
+        </div>
+        <button
+          type="button"
+          class="icon-close"
+          commandfor="controls-dialog"
+          command="close"
+          aria-label="Close Controls Dialog"
+        >
+          ✕
+        </button>
+      </div>
+
+      <div class="dialog-body">
+        <div class="control-group">
+          <label for="slider-timescale">
+            <span>Orbital Time Scale</span>
+            <output id="out-timescale">1.0×</output>
+          </label>
+          <input id="slider-timescale" type="range" min="0" max="50" step="0.5" value="1" />
+        </div>
+
+        <div class="control-group">
+          <label for="slider-bloom">
+            <span>HDR Bloom Intensity</span>
+            <output id="out-bloom">0.42</output>
+          </label>
+          <input id="slider-bloom" type="range" min="0" max="1.1" step="0.02" value="0.42" />
+        </div>
+
+        <div class="keybind-grid" aria-label="Keyboard and mouse shortcuts">
+          <div class="keybind">
+            <span>Scroll Wheel</span><strong>Seamless Log Zoom (120 kly ↔ Surface)</strong>
+          </div>
+          <div class="keybind">
+            <span>Left Drag</span><strong>Orbit / Glide Across Surface</strong>
+          </div>
+          <div class="keybind"><span>Right Drag</span><strong>Tilt Horizon Look Angle</strong></div>
+          <div class="keybind">
+            <span>W / S / A / D</span><strong>Zoom &amp; Lateral Flight (Shift = Boost)</strong>
+          </div>
+          <div class="keybind"><span>Q / E</span><strong>Latitude Glide</strong></div>
+          <div class="keybind">
+            <span>1 – 7</span><strong>Launch Curated Cinematic Flyover</strong>
+          </div>
+          <div class="keybind">
+            <span>C / Space / O / H</span><strong>Cinematic · Pause · Orbits · Toggle HUD</strong>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Fatal Error Overlay if WebGL2/WASM fails -->
+    <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
