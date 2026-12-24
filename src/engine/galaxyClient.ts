@@ -1,25 +1,19 @@
 import initWasm, { GalaxyEngine } from "../wasm-pkg/galaxy_sim.js";
+import { normalizeError } from "../errors.ts";
 import type { SceneSummary, SystemSummary, TelemetrySnapshot, ZoomPreset } from "./types.ts";
+import { hasKeyBit, KeyMaskState, type KeyMaskChange } from "./keyState.ts";
+import { hasShortcutModifier, shouldHandleGameKeydown } from "./keyboardScope.ts";
+import { PointerTracker } from "./pointerTracker.ts";
 
-const KEY_BITS: Readonly<Record<string, number>> = {
-  KeyW: 1,
-  ArrowUp: 1,
-  KeyS: 2,
-  ArrowDown: 2,
-  KeyA: 4,
-  ArrowLeft: 4,
-  KeyD: 8,
-  ArrowRight: 8,
-  KeyQ: 16,
-  KeyE: 32,
-  ShiftLeft: 64,
-  ShiftRight: 64,
-};
+const CONTEXT_RESTORE_TIMEOUT_MS = 10_000;
 
 export interface GalaxyClientOptions {
   readonly canvas: HTMLCanvasElement;
   readonly onTelemetry: (snapshot: TelemetrySnapshot) => void;
   readonly onShortcut: (code: string) => void;
+  readonly onError?: (error: Error) => void;
+  readonly onContextLost?: () => void;
+  readonly onContextRestored?: () => void;
 }
 
 /**
@@ -29,116 +23,281 @@ export interface GalaxyClientOptions {
  */
 export class GalaxyClient {
   private readonly canvas: HTMLCanvasElement;
-  private readonly engine: GalaxyEngine;
+  private engine: GalaxyEngine | null;
   private readonly onTelemetry: (snapshot: TelemetrySnapshot) => void;
   private readonly onShortcut: (code: string) => void;
+  private readonly onError: ((error: Error) => void) | undefined;
+  private readonly onContextLost: (() => void) | undefined;
+  private readonly onContextRestored: (() => void) | undefined;
+
+  private readonly abortController = new AbortController();
+  private readonly keyState = new KeyMaskState();
+  private readonly pointers = new PointerTracker();
 
   private rafId = 0;
   private lastTimestamp = 0;
   private lastTelemetryTime = 0;
   private resizeObserver: ResizeObserver | null = null;
-  private activePointers = new Map<number, { x: number; y: number }>();
-  private pinchDistance = 0;
-  private dragButton = 0;
+  private contextLossTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private contextLost = false;
 
   private constructor(
     canvas: HTMLCanvasElement,
     engine: GalaxyEngine,
-    onTelemetry: (snapshot: TelemetrySnapshot) => void,
-    onShortcut: (code: string) => void,
+    options: GalaxyClientOptions,
   ) {
     this.canvas = canvas;
     this.engine = engine;
-    this.onTelemetry = onTelemetry;
-    this.onShortcut = onShortcut;
-    this.syncCanvasSize();
-    this.bindEvents();
+    this.onTelemetry = options.onTelemetry;
+    this.onShortcut = options.onShortcut;
+    this.onError = options.onError;
+    this.onContextLost = options.onContextLost;
+    this.onContextRestored = options.onContextRestored;
+
+    try {
+      this.syncCanvasSize();
+      this.bindEvents();
+    } catch (err: unknown) {
+      this.abortController.abort();
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = null;
+      throw err;
+    }
   }
 
   public static async create(options: GalaxyClientOptions): Promise<GalaxyClient> {
     await initWasm();
     const engine = new GalaxyEngine(options.canvas);
-    const client = new GalaxyClient(
-      options.canvas,
-      engine,
-      options.onTelemetry,
-      options.onShortcut,
-    );
-    client.start();
-    return client;
+    let client: GalaxyClient | null = null;
+    try {
+      client = new GalaxyClient(options.canvas, engine, options);
+      client.start();
+      return client;
+    } catch (err: unknown) {
+      if (client) {
+        client.dispose();
+      } else {
+        try {
+          engine.free();
+        } catch (freeErr: unknown) {
+          console.error("Aether engine cleanup after startup failure failed:", freeErr);
+        }
+      }
+      throw err;
+    }
   }
 
   public getSystemsCatalog(): readonly SystemSummary[] {
-    return this.engine.get_systems_catalog() as readonly SystemSummary[];
+    return this.requireEngine().get_systems_catalog() as readonly SystemSummary[];
   }
 
   public getCinematicScenes(): readonly SceneSummary[] {
-    return this.engine.get_cinematic_scenes() as readonly SceneSummary[];
+    return this.requireEngine().get_cinematic_scenes() as readonly SceneSummary[];
   }
 
   public getTelemetry(): TelemetrySnapshot {
-    return this.engine.get_telemetry() as TelemetrySnapshot;
+    return this.requireEngine().get_telemetry() as TelemetrySnapshot;
   }
 
   public startCinematic(sceneId: number): void {
-    this.engine.start_cinematic(sceneId);
+    this.requireEngine().start_cinematic(sceneId);
   }
 
   public exitCinematic(): void {
-    this.engine.exit_cinematic();
+    this.requireEngine().exit_cinematic();
   }
 
   public warpToBody(systemIndex: number, planetIndex: number, destAltRadii: number): void {
-    this.engine.warp_to_body(systemIndex, planetIndex, destAltRadii);
+    this.requireEngine().warp_to_body(systemIndex, planetIndex, destAltRadii);
   }
 
   public zoomPreset(level: ZoomPreset): void {
-    this.engine.zoom_preset(level);
+    this.requireEngine().zoom_preset(level);
   }
 
   public setTimeScale(scale: number): void {
-    this.engine.set_time_scale(scale);
+    this.requireEngine().set_time_scale(scale);
   }
 
   public setPaused(paused: boolean): void {
-    this.engine.set_paused(paused);
+    this.requireEngine().set_paused(paused);
   }
 
   public setShowOrbits(show: boolean): void {
-    this.engine.set_show_orbits(show);
+    this.requireEngine().set_show_orbits(show);
   }
 
   public setBloomStrength(strength: number): void {
-    this.engine.set_bloom_strength(strength);
+    this.requireEngine().set_bloom_strength(strength);
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    cancelAnimationFrame(this.rafId);
+
+    // Remove/abort every listener and observer first so nothing can call into WASM afterward.
+    this.abortController.abort();
+    this.stopLoop();
+    this.clearContextLossTimer();
     this.resizeObserver?.disconnect();
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("keyup", this.handleKeyUp);
-    this.engine.free();
+    this.resizeObserver = null;
+
+    this.releaseAllPointerCaptures();
+    this.keyState.clear();
+
+    const engine = this.engine;
+    this.engine = null;
+    if (engine) {
+      try {
+        engine.free();
+      } catch (err: unknown) {
+        console.error("Aether engine cleanup failed:", err);
+      }
+    }
   }
 
   private start(): void {
+    if (this.disposed || this.contextLost) return;
     this.lastTimestamp = performance.now();
+
     const step = (now: number): void => {
-      if (this.disposed) return;
-      const dt = Math.min((now - this.lastTimestamp) / 1000, 0.08);
+      this.rafId = 0;
+      if (this.disposed || this.contextLost) return;
+
+      const elapsedSeconds = (now - this.lastTimestamp) / 1000;
+      const dt = Math.min(Math.max(elapsedSeconds, 0), 0.08);
       this.lastTimestamp = now;
 
-      this.engine.tick(dt);
+      try {
+        const engine = this.requireEngine();
+        engine.tick(dt);
 
-      if (now - this.lastTelemetryTime >= 110) {
-        this.lastTelemetryTime = now;
-        this.onTelemetry(this.getTelemetry());
+        if (now - this.lastTelemetryTime >= 110) {
+          this.lastTelemetryTime = now;
+          this.onTelemetry(engine.get_telemetry() as TelemetrySnapshot);
+        }
+      } catch (err: unknown) {
+        this.handleRuntimeError(err);
+        return;
       }
+
+      if (this.disposed || this.contextLost) return;
       this.rafId = requestAnimationFrame(step);
     };
+
     this.rafId = requestAnimationFrame(step);
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== 0) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+  }
+
+  private clearContextLossTimer(): void {
+    if (this.contextLossTimer !== null) {
+      clearTimeout(this.contextLossTimer);
+      this.contextLossTimer = null;
+    }
+  }
+
+  private scheduleContextRestoreFailure(): void {
+    this.clearContextLossTimer();
+    this.contextLossTimer = setTimeout(() => {
+      this.contextLossTimer = null;
+      if (this.disposed || !this.contextLost) return;
+      this.reportError(new Error("WebGL context could not be restored after loss"));
+      this.dispose();
+    }, CONTEXT_RESTORE_TIMEOUT_MS);
+  }
+
+  private requireEngine(): GalaxyEngine {
+    if (this.disposed || this.engine === null) {
+      throw new Error("GalaxyClient is no longer active");
+    }
+    return this.engine;
+  }
+
+  private canAcceptInput(): boolean {
+    return !this.disposed && !this.contextLost && this.engine !== null;
+  }
+
+  private runInput(action: (engine: GalaxyEngine) => void): void {
+    if (!this.canAcceptInput()) return;
+    const engine = this.engine;
+    if (!engine) return;
+    try {
+      action(engine);
+    } catch (err: unknown) {
+      this.handleRuntimeError(err);
+    }
+  }
+
+  private applyKeyChanges(changes: readonly KeyMaskChange[]): void {
+    if (changes.length === 0 || this.disposed) return;
+    const engine = this.engine;
+    if (!engine) return;
+    try {
+      for (const change of changes) {
+        engine.set_key_bit(change.bit, change.down);
+      }
+    } catch (err: unknown) {
+      this.handleRuntimeError(err);
+    }
+  }
+
+  private clearPressedKeys(): void {
+    this.applyKeyChanges(this.keyState.clear());
+  }
+
+  private releaseAllPointerCaptures(): void {
+    const pointerIds = this.pointers.clear();
+    for (const pointerId of pointerIds) {
+      this.releasePointerCaptureSafely(pointerId);
+    }
+  }
+
+  private clearInputState(): void {
+    this.clearPressedKeys();
+    this.releaseAllPointerCaptures();
+  }
+
+  private releasePointerCaptureSafely(pointerId: number): void {
+    try {
+      if (this.canvas.hasPointerCapture(pointerId)) {
+        this.canvas.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // Capture may already have been released by the browser.
+    }
+  }
+
+  private handleRuntimeError(err: unknown): void {
+    if (this.disposed) return;
+    this.stopLoop();
+    this.reportError(normalizeError(err));
+    this.dispose();
+  }
+
+  private reportError(error: Error): void {
+    console.error("Aether runtime error:", error);
+    if (!this.onError) return;
+    try {
+      this.onError(error);
+    } catch (callbackError: unknown) {
+      console.error("Aether error callback failed:", callbackError);
+    }
+  }
+
+  private notifyLifecycle(callback: (() => void) | undefined, label: string): void {
+    if (!callback) return;
+    try {
+      callback();
+    } catch (err: unknown) {
+      console.error(`Aether ${label} callback failed:`, err);
+    }
   }
 
   private syncCanvasSize(): void {
@@ -149,103 +308,172 @@ export class GalaxyClient {
       this.canvas.width = width;
       this.canvas.height = height;
     }
-    this.engine.resize(width, height);
+    this.requireEngine().resize(width, height);
   }
 
   private bindEvents(): void {
+    const { signal } = this.abortController;
+
     this.resizeObserver = new ResizeObserver(() => {
-      this.syncCanvasSize();
+      if (this.disposed || this.contextLost) return;
+      try {
+        this.syncCanvasSize();
+      } catch (err: unknown) {
+        this.handleRuntimeError(err);
+      }
     });
     this.resizeObserver.observe(this.canvas);
 
-    this.canvas.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-    });
-
-    this.canvas.addEventListener("pointerdown", (event) => {
-      this.canvas.setPointerCapture(event.pointerId);
-      this.activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      this.dragButton = event.button;
-      if (this.activePointers.size === 2) {
-        this.pinchDistance = this.computePinchDistance();
-      }
-    });
-
-    this.canvas.addEventListener("pointermove", (event) => {
-      const prev = this.activePointers.get(event.pointerId);
-      if (!prev) return;
-      const dx = event.clientX - prev.x;
-      const dy = event.clientY - prev.y;
-      prev.x = event.clientX;
-      prev.y = event.clientY;
-
-      if (this.activePointers.size === 1) {
-        const rightBtn = this.dragButton === 2 || event.buttons === 2 || event.shiftKey;
-        this.engine.pointer_drag(dx, dy, rightBtn);
-      } else if (this.activePointers.size === 2) {
-        const nextDist = this.computePinchDistance();
-        const delta = this.pinchDistance - nextDist;
-        this.pinchDistance = nextDist;
-        this.engine.wheel_zoom(delta * 4.2);
-      }
-    });
-
-    const releasePointer = (event: PointerEvent): void => {
-      this.activePointers.delete(event.pointerId);
-      if (this.activePointers.size < 2) {
-        this.pinchDistance = 0;
-      }
-    };
-    this.canvas.addEventListener("pointerup", releasePointer);
-    this.canvas.addEventListener("pointercancel", releasePointer);
-
     this.canvas.addEventListener(
-      "wheel",
+      "contextmenu",
       (event) => {
         event.preventDefault();
-        const scale = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 400 : 1;
-        this.engine.wheel_zoom(event.deltaY * scale);
       },
-      { passive: false },
+      { signal },
     );
 
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("keyup", this.handleKeyUp);
+    this.canvas.addEventListener("pointerdown", this.handlePointerDown, { signal });
+    this.canvas.addEventListener("pointermove", this.handlePointerMove, { signal });
+    this.canvas.addEventListener("pointerup", this.handlePointerUp, { signal });
+    this.canvas.addEventListener("pointercancel", this.handlePointerCancel, { signal });
+    this.canvas.addEventListener("lostpointercapture", this.handleLostPointerCapture, { signal });
+    this.canvas.addEventListener("wheel", this.handleWheel, { passive: false, signal });
+    this.canvas.addEventListener("webglcontextlost", this.handleContextLost, { signal });
+    this.canvas.addEventListener("webglcontextrestored", this.handleContextRestored, { signal });
+
+    window.addEventListener("keydown", this.handleKeyDown, { signal });
+    window.addEventListener("keyup", this.handleKeyUp, { signal });
+    window.addEventListener("blur", this.handleWindowBlur, { signal });
+    document.addEventListener("visibilitychange", this.handleVisibilityChange, { signal });
   }
 
-  private computePinchDistance(): number {
-    const pts = Array.from(this.activePointers.values());
-    const p0 = pts[0];
-    const p1 = pts[1];
-    if (!p0 || !p1) return 0;
-    return Math.hypot(p1.x - p0.x, p1.y - p0.y);
-  }
+  private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (!this.canAcceptInput()) return;
+    try {
+      this.canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort; pointer events still work while over the canvas.
+    }
+    this.pointers.down(event.pointerId, event.clientX, event.clientY, event.button, event.shiftKey);
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    if (!this.canAcceptInput()) return;
+    const result = this.pointers.move(event.pointerId, event.clientX, event.clientY);
+    if (!result) return;
+
+    this.runInput((engine) => {
+      if (result.kind === "drag") {
+        engine.pointer_drag(result.dx, result.dy, result.tilt);
+      } else {
+        engine.wheel_zoom(result.delta * 4.2);
+      }
+    });
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    this.pointers.up(event.pointerId);
+    this.releasePointerCaptureSafely(event.pointerId);
+  };
+
+  private readonly handlePointerCancel = (event: PointerEvent): void => {
+    this.pointers.up(event.pointerId);
+    this.releasePointerCaptureSafely(event.pointerId);
+    this.clearPressedKeys();
+  };
+
+  private readonly handleLostPointerCapture = (event: PointerEvent): void => {
+    this.pointers.up(event.pointerId);
+  };
+
+  private readonly handleWheel = (event: WheelEvent): void => {
+    event.preventDefault();
+    if (!this.canAcceptInput()) return;
+    const scale = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? 400 : 1;
+    this.runInput((engine) => {
+      engine.wheel_zoom(event.deltaY * scale);
+    });
+  };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    const target = event.target;
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      target instanceof HTMLSelectElement
-    ) {
+    if (!this.canAcceptInput()) return;
+    if (!shouldHandleGameKeydown(event, document)) return;
+
+    if (hasKeyBit(event.code)) {
+      if (event.repeat) return;
+      this.applyKeyChanges(this.keyState.press(event.code));
       return;
     }
 
-    const bit = KEY_BITS[event.code];
-    if (bit !== undefined) {
-      this.engine.set_key_bit(bit, true);
-      return;
-    }
+    if (event.repeat) return;
+    if (hasShortcutModifier(event)) return;
 
-    if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+    try {
       this.onShortcut(event.code);
+    } catch (err: unknown) {
+      this.handleRuntimeError(err);
     }
   };
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
-    const bit = KEY_BITS[event.code];
-    if (bit !== undefined) {
-      this.engine.set_key_bit(bit, false);
+    if (!hasKeyBit(event.code)) return;
+    this.applyKeyChanges(this.keyState.release(event.code));
+  };
+
+  private readonly handleWindowBlur = (): void => {
+    this.clearInputState();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.visibilityState === "hidden" || document.hidden) {
+      this.clearInputState();
+    }
+  };
+
+  private readonly handleContextLost = (event: Event): void => {
+    if (this.disposed) return;
+    event.preventDefault();
+    if (this.contextLost) return;
+    this.contextLost = true;
+    this.stopLoop();
+    this.clearInputState();
+    this.scheduleContextRestoreFailure();
+    this.notifyLifecycle(this.onContextLost, "context lost");
+  };
+
+  private readonly handleContextRestored = (): void => {
+    if (this.disposed || !this.contextLost) return;
+    this.clearContextLossTimer();
+
+    const oldEngine = this.engine;
+    this.engine = null;
+    if (oldEngine) {
+      try {
+        oldEngine.free();
+      } catch (err: unknown) {
+        console.warn("Aether: failed to free engine after WebGL context loss:", err);
+      }
+    }
+
+    if (this.disposed) return;
+
+    try {
+      const restoredEngine = new GalaxyEngine(this.canvas);
+      if (this.disposed) {
+        restoredEngine.free();
+        return;
+      }
+      this.engine = restoredEngine;
+      this.syncCanvasSize();
+      this.contextLost = false;
+      this.lastTelemetryTime = 0;
+      this.start();
+      this.notifyLifecycle(this.onContextRestored, "context restored");
+    } catch (err: unknown) {
+      const error = normalizeError(err);
+      this.contextLost = true;
+      this.reportError(new Error(`Unable to restore WebGL context: ${error.message}`));
+      this.dispose();
     }
   };
 }
