@@ -17,6 +17,7 @@ const fake = vi.hoisted(() => {
     startCinematicCalls: number[];
     exitCinematicCalls: number;
     warpCalls: Array<[number, number, number]>;
+    warpPresetCalls: Array<[number, number, number]>;
     zoomPresetCalls: number[];
     timeScaleCalls: number[];
     pausedCalls: boolean[];
@@ -65,6 +66,7 @@ const fake = vi.hoisted(() => {
     startCinematicCalls: number[] = [];
     exitCinematicCalls = 0;
     warpCalls: Array<[number, number, number]> = [];
+    warpPresetCalls: Array<[number, number, number]> = [];
     zoomPresetCalls: number[] = [];
     timeScaleCalls: number[] = [];
     pausedCalls: boolean[] = [];
@@ -100,6 +102,10 @@ const fake = vi.hoisted(() => {
 
     warp_to_body(systemIndex: number, planetIndex: number, destAltRadii: number): void {
       this.warpCalls.push([systemIndex, planetIndex, destAltRadii]);
+    }
+
+    warp_to_body_preset(systemIndex: number, planetIndex: number, level: number): void {
+      this.warpPresetCalls.push([systemIndex, planetIndex, level]);
     }
 
     zoom_preset(level: number): void {
@@ -355,6 +361,7 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     client.startCinematic(3);
     client.exitCinematic();
     client.warpToBody(1, 2, 0.72);
+    client.warpToBodyPreset(1, 2, 0);
     client.zoomPreset(0);
     client.setTimeScale(12.5);
     client.setPaused(true);
@@ -364,6 +371,7 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     expect(engine.startCinematicCalls).toEqual([3]);
     expect(engine.exitCinematicCalls).toBe(1);
     expect(engine.warpCalls).toEqual([[1, 2, 0.72]]);
+    expect(engine.warpPresetCalls).toEqual([[1, 2, 0]]);
     expect(engine.zoomPresetCalls).toEqual([0]);
     expect(engine.timeScaleCalls).toEqual([12.5]);
     expect(engine.pausedCalls).toEqual([true]);

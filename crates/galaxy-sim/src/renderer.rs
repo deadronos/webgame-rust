@@ -6,17 +6,13 @@ use web_sys::{
     WebGlTexture, WebGlUniformLocation, WebGlVertexArrayObject,
 };
 
+use crate::math::smoothstep;
+use crate::scale::{self, ScaleSample};
 use crate::shaders;
 use crate::terrain::PlanetQuadtree;
 use crate::universe::{
     GalaxyNebula, GalaxyStar, GalaxyUniverse, PlanetArchetype, PlanetDef, StarSystem,
 };
-
-/// Visual radius of a planet in system AU units (cinematically proportioned so moons & rings look monumental).
-#[inline]
-pub fn planet_visual_radius_au(planet: &PlanetDef) -> f64 {
-    (planet.radius_km / 6_371.0).powf(0.45) * 0.022
-}
 
 /// Camera pose & scale parameters passed into the multi-scale WebGL2 renderer each frame.
 #[derive(Clone, Debug)]
@@ -601,28 +597,33 @@ impl Renderer {
 
         let system = &universe.systems[frame.system_index];
         let focused_planet = &system.planets[frame.planet_index];
-        let focused_r_au = planet_visual_radius_au(focused_planet);
         let focused_planet_pos_au =
             focused_planet.orbital_position_au(frame.sim_time, &system.planets);
 
+        // One shared conversion path for camera, render passes, and telemetry.
+        let scale_sample = ScaleSample::derive(
+            focused_planet.radius_km,
+            focused_planet_pos_au,
+            system.galaxy_pos_ly,
+            frame.cam_rel_planet_radii,
+        );
         let dist_radii = frame.cam_rel_planet_radii.length().max(1.0002);
-        let alt_radii = (dist_radii - 1.0).max(0.0001);
-        let cam_pos_au = focused_planet_pos_au + frame.cam_rel_planet_radii * focused_r_au;
-        let dist_from_star_au = cam_pos_au.length();
+        let alt_radii = scale_sample.alt_radii.max(0.0001);
+        let cam_pos_au = scale_sample.cam_pos_au;
+        let dist_from_star_au = scale_sample.dist_from_star_au;
 
         // Smooth scale crossfade envelopes:
         // - Atmosphere sky blend: 1.0 at surface, fades out cleanly above 2.4 * atmo_height
         let atmo_blend = if focused_planet.has_atmosphere {
             let h = focused_planet.atmo_height_ratio as f64;
-            (1.0 - smoothstep_f64(h * 0.25, h * 3.4, alt_radii)) as f32
+            (1.0 - smoothstep(h * 0.25, h * 3.4, alt_radii)) as f32
         } else {
             0.0
         };
 
-        // - Galaxy blend: fades in smoothly as camera zooms beyond 5 AU from the star system
-        let galaxy_alpha = smoothstep_f64(4.5, 22.0, dist_from_star_au) as f32;
-        // - System elements fade out once deep in galactic view
-        let system_alpha = (1.0 - smoothstep_f64(18.0, 95.0, dist_from_star_au)) as f32;
+        // - System/galaxy handoff: shared crossfade weights from the scale model.
+        let galaxy_alpha = scale_sample.galaxy_alpha as f32;
+        let system_alpha = scale_sample.system_alpha as f32;
         // - Focused planet uses the ultra-LOD f64 Quadtree when within 18 planet radii (except Gas Giants)
         let use_quadtree =
             focused_planet.archetype != PlanetArchetype::GasGiant && dist_radii <= 20.0;
@@ -690,7 +691,7 @@ impl Renderer {
 
         // 1B: Background parallax sky stars (dim during planetary daytime, bright at night & in space)
         let sun_elev = planet_up_at_cam.dot(sun_dir_from_planet) as f32;
-        let day_dim = 1.0 - atmo_blend * smoothstep_f64(-0.18, 0.25, sun_elev as f64) as f32 * 0.96;
+        let day_dim = 1.0 - atmo_blend * smoothstep(-0.18, 0.25, sun_elev as f64) as f32 * 0.96;
         let sky_star_alpha = day_dim * (1.0 - galaxy_alpha * 0.72);
         if sky_star_alpha > 0.02 {
             self.gl.enable(Gl::BLEND);
@@ -708,11 +709,10 @@ impl Renderer {
 
         // 1C: Full 3D Spiral Galaxy (110,000 stars + 820 nebulae) when zooming out of a star system!
         if galaxy_alpha > 0.004 {
-            // Smooth nonlinear AU -> light-year mapping so zooming from 5 AU to 80,000 ly feels completely seamless!
-            let excess_au = (dist_from_star_au - 4.0).max(0.0);
-            let cam_dist_ly = excess_au.powf(1.55) * 4.5;
-            let cam_dir_from_system = cam_pos_au.normalize_or_zero();
-            let galaxy_cam_ly = system.galaxy_pos_ly + cam_dir_from_system * cam_dist_ly;
+            // Deliberate stylized scale handoff from the system AU frame to the
+            // galaxy light-year frame (see `scale` module); both passes share the
+            // same viewing direction and crossfade over the handoff band.
+            let galaxy_cam_ly = scale_sample.galaxy_cam_ly;
 
             self.gl.enable(Gl::BLEND);
             self.gl.blend_func(Gl::ONE, Gl::ONE);
@@ -768,7 +768,7 @@ impl Renderer {
             let vp_sys = proj_sys * view_rot;
 
             // 2A: Orbital path arcs (fade smoothly as you approach a planet or leave the system)
-            let orbit_alpha = (smoothstep_f64(3.5, 16.0, dist_radii) as f32) * system_alpha * 0.28;
+            let orbit_alpha = (smoothstep(3.5, 16.0, dist_radii) as f32) * system_alpha * 0.28;
             if frame.show_orbits && orbit_alpha > 0.005 {
                 self.gl.enable(Gl::BLEND);
                 self.gl.blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
@@ -1050,7 +1050,7 @@ impl Renderer {
             // 3B: Animated Orbital Cloud Layer (sits high above mountain peaks and parts smoothly as you descend beneath the cloud deck!)
             if focused_planet.has_clouds {
                 let cloud_r = 1.0 + (focused_planet.max_terrain_relief * 2.25) as f32;
-                let cloud_fade = smoothstep_f64(
+                let cloud_fade = smoothstep(
                     focused_planet.max_terrain_relief * 1.65,
                     focused_planet.max_terrain_relief * 3.8,
                     alt_radii,
@@ -1148,7 +1148,7 @@ impl Renderer {
             }
 
             // 3D: Outer Atmospheric Limb Halo (rendered when outside the atmosphere shell)
-            let halo_fade = smoothstep_f64(
+            let halo_fade = smoothstep(
                 focused_planet.atmo_height_ratio as f64 * 0.7,
                 focused_planet.atmo_height_ratio as f64 * 2.5,
                 alt_radii,
@@ -1223,7 +1223,7 @@ impl Renderer {
     ) -> Result<(), String> {
         let pos_au = p.orbital_position_au(frame.sim_time, &system.planets);
         let offset = (pos_au - cam_pos_au).as_vec3();
-        let radius = planet_visual_radius_au(p) as f32;
+        let radius = scale::planet_visual_radius_au(p.radius_km) as f32;
         let sun_dir = (-pos_au).normalize_or_zero().as_vec3();
         let rot_d = planet_rotation_mat3_d(p, frame.sim_time);
         let rot_f = Mat3::from_cols(
@@ -1440,12 +1440,6 @@ pub fn planet_rotation_mat3_d(planet: &PlanetDef, sim_time: f64) -> DMat3 {
     let tilt = DMat3::from_rotation_z(planet.axial_tilt);
     let spin = DMat3::from_rotation_y(planet.rotation_angle(sim_time));
     tilt * spin
-}
-
-#[inline]
-fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn upload_stars(gl: &Gl, stars: &[GalaxyStar]) -> Result<MeshGpu, String> {
@@ -1761,9 +1755,9 @@ mod tests {
         let terran = &universe.systems[0].planets[1];
         let gas_giant = &universe.systems[0].planets[4];
 
-        let r_moon = planet_visual_radius_au(moon);
-        let r_terran = planet_visual_radius_au(terran);
-        let r_gas = planet_visual_radius_au(gas_giant);
+        let r_moon = scale::planet_visual_radius_au(moon.radius_km);
+        let r_terran = scale::planet_visual_radius_au(terran.radius_km);
+        let r_gas = scale::planet_visual_radius_au(gas_giant.radius_km);
         assert!(r_moon.is_finite() && r_moon > 0.0);
         assert!(r_terran.is_finite() && r_terran > 0.0);
         assert!(r_gas.is_finite() && r_gas > 0.0);

@@ -112,6 +112,10 @@ export class GalaxyClient {
     this.requireEngine().warp_to_body(systemIndex, planetIndex, destAltRadii);
   }
 
+  public warpToBodyPreset(systemIndex: number, planetIndex: number, level: ZoomPreset): void {
+    this.requireEngine().warp_to_body_preset(systemIndex, planetIndex, level);
+  }
+
   public zoomPreset(level: ZoomPreset): void {
     this.requireEngine().zoom_preset(level);
   }

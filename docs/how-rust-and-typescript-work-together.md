@@ -18,7 +18,7 @@ Think of the app like a **movie studio with two departments** that talk through 
 ```mermaid
 flowchart LR
   User["You (Mouse, Wheel, Keys, HUD Buttons)"] --> TS["TypeScript 7 + Vite\n(src/engine/galaxyClient.ts & src/ui/hud.ts)"]
-  TS -- "Lightweight commands\n(tick, pointer_drag, wheel_zoom, warp_to_body)" --> Bridge["wasm-bindgen Glue\n(src/wasm-pkg/galaxy_sim.js + .d.ts)"]
+  TS -- "Lightweight commands\n(tick, pointer_drag, wheel_zoom, warp_to_body[_preset])" --> Bridge["wasm-bindgen Glue\n(src/wasm-pkg/galaxy_sim.js + .d.ts)"]
   Bridge <--> WASM["Compiled Rust Engine\n(galaxy_sim_bg.wasm)"]
   WASM -- "Telemetry JSON snapshot\n(~9x per second)" --> Bridge
   WASM -- "Direct WebGL2 calls\nvia web-sys" --> GPU["Browser WebGL2 / GPU\n(Draws Stars, Planets, Terrain, Bloom)"]
@@ -95,7 +95,7 @@ const step = (now: number): void => {
 ```
 
 Inside `engine.tick(dt)` in Rust:
-1. **`CameraController::update`** advances orbital time, updates the cinematic gimbal or manual WASD/orbit controls, and checks exact `f64` terrain height so the camera never clips into mountains.
+1. **`CameraController::update`** advances orbital time, updates the cinematic gimbal or manual WASD/orbit controls, and checks exact `f64` terrain height so the camera never clips into mountains. Camera, renderer, and HUD telemetry all convert scale through the single `scale.rs` model (planet radii → system AU → galaxy light-years), including the documented crossfade handoff between the system and galaxy passes.
 2. **`PlanetQuadtree::update`** (when close to a planet) splits or merges terrain patches around the camera, building up to 16 new high-detail patches per frame in Rust and uploading their vertices to WebGL2.
 3. **`Renderer::render`** executes 4 WebGL2 passes:
    - **Pass 1:** Atmospheric sky dome / Milky Way backdrop + 110,000 spiral galaxy stars + 820 nebulae.

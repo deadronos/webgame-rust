@@ -272,20 +272,21 @@ describe("FlightDeckHud controls", () => {
     expect(buttons).toHaveLength(2);
 
     buttons[0]?.click();
-    expect(calls.warpToBody).toEqual([[0, 3, 2.2]]);
+    expect(calls.warpToBodyPreset).toEqual([[0, 3, 1]]);
+    expect(calls.warpToBody).toEqual([]);
     expect(byId("a11y-status").textContent).toBe("Warping to Hyperion orbit");
     expect(atlasHide).toHaveBeenCalledTimes(1);
 
     buttons[1]?.click();
-    expect(calls.warpToBody).toEqual([
-      [0, 3, 2.2],
-      [0, 3, 0.72],
+    expect(calls.warpToBodyPreset).toEqual([
+      [0, 3, 1],
+      [0, 3, 0],
     ]);
     expect(byId("a11y-status").textContent).toBe("Descending toward Hyperion surface");
 
     const terranSurface = planetRow(0, 1).querySelectorAll<HTMLButtonElement>(".atlas-action")[1];
     terranSurface?.click();
-    expect(calls.warpToBody.at(-1)).toEqual([0, 1, 0.011]);
+    expect(calls.warpToBodyPreset.at(-1)).toEqual([0, 1, 0]);
     expect(byId("a11y-status").textContent).toBe("Descending toward Aurelia Prime surface");
   });
 

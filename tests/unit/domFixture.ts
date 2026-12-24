@@ -150,6 +150,7 @@ export interface HudClientCalls {
   readonly startCinematic: number[];
   readonly exitCinematic: number[];
   readonly warpToBody: Array<[number, number, number]>;
+  readonly warpToBodyPreset: Array<[number, number, ZoomPreset]>;
   readonly setTimeScale: number[];
   readonly setPaused: boolean[];
   readonly setShowOrbits: boolean[];
@@ -162,6 +163,7 @@ export function createFakeHudClient(): { client: GalaxyClient; calls: HudClientC
     startCinematic: [],
     exitCinematic: [],
     warpToBody: [],
+    warpToBodyPreset: [],
     setTimeScale: [],
     setPaused: [],
     setShowOrbits: [],
@@ -183,6 +185,9 @@ export function createFakeHudClient(): { client: GalaxyClient; calls: HudClientC
     },
     warpToBody: (systemIndex: number, planetIndex: number, destAltRadii: number) => {
       calls.warpToBody.push([systemIndex, planetIndex, destAltRadii]);
+    },
+    warpToBodyPreset: (systemIndex: number, planetIndex: number, level: ZoomPreset) => {
+      calls.warpToBodyPreset.push([systemIndex, planetIndex, level]);
     },
     setTimeScale: (scale: number) => {
       calls.setTimeScale.push(scale);

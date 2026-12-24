@@ -256,7 +256,7 @@ export class FlightDeckHud {
         orbitBtn.addEventListener(
           "click",
           () => {
-            this.client.warpToBody(sys.index, planet.index, 2.2);
+            this.client.warpToBodyPreset(sys.index, planet.index, 1);
             this.hidePopoverSafe(this.atlasPopover);
             this.announce(`Warping to ${planet.name} orbit`);
           },
@@ -270,8 +270,7 @@ export class FlightDeckHud {
         surfaceBtn.addEventListener(
           "click",
           () => {
-            const destAlt = planet.archetype === "Banded Gas Giant" ? 0.72 : 0.011;
-            this.client.warpToBody(sys.index, planet.index, destAlt);
+            this.client.warpToBodyPreset(sys.index, planet.index, 0);
             this.hidePopoverSafe(this.atlasPopover);
             this.announce(`Descending toward ${planet.name} surface`);
           },
