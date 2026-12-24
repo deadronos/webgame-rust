@@ -2,6 +2,160 @@ use glam::DVec3;
 use serde::Serialize;
 
 use crate::math::{Rng, spectral_color};
+use crate::scale::{KM_PER_AU, planet_physical_radius_au};
+
+/// Maximum plausible parent-relative orbit radius for a catalog moon, in parent radii.
+pub const MAX_MOON_ORBIT_PARENT_RADII: f64 = 100.0;
+
+/// Convert a distance expressed in parent-body radii to astronomical units.
+#[inline]
+pub const fn parent_radii_to_au(parent_radius_km: f64, parent_radii: f64) -> f64 {
+    parent_radius_km * parent_radii / KM_PER_AU
+}
+
+/// Explicit Keplerian orbital elements for a body around its primary.
+///
+/// Coordinates use the system reference plane `XZ` with `+Y` north. The semi-major axis is in AU
+/// (heliocentric for planets, parent-relative for moons); angles are in radians and mean motion is
+/// in radians per simulation second.
+#[derive(Clone, Copy, Debug)]
+pub struct OrbitalElements {
+    /// Semi-major axis in AU (heliocentric for planets, parent-relative for moons).
+    pub semi_major_axis_au: f64,
+    /// Eccentricity (`0.0` is circular).
+    pub eccentricity: f64,
+    /// Inclination above the `XZ` reference plane in radians. Positive tilt raises the prograde
+    /// half-orbit toward `+Y`.
+    pub inclination_rad: f64,
+    /// Longitude of ascending node in radians, measured in the `XZ` plane from `+X` toward `+Z`.
+    pub longitude_of_ascending_node_rad: f64,
+    /// Argument of periapsis in radians, measured in the orbit plane from the ascending node
+    /// toward prograde motion.
+    pub argument_of_periapsis_rad: f64,
+    /// Mean anomaly at simulation time `t = 0`, in radians.
+    pub mean_anomaly_epoch_rad: f64,
+    /// Mean motion in radians per simulation second (positive = prograde).
+    pub mean_motion_rad_per_s: f64,
+}
+
+impl OrbitalElements {
+    /// Construct a circular orbit with zero node/periapsis rotation.
+    pub const fn circular(
+        semi_major_axis_au: f64,
+        mean_motion_rad_per_s: f64,
+        mean_anomaly_epoch_rad: f64,
+        inclination_rad: f64,
+    ) -> Self {
+        Self {
+            semi_major_axis_au,
+            eccentricity: 0.0,
+            inclination_rad,
+            longitude_of_ascending_node_rad: 0.0,
+            argument_of_periapsis_rad: 0.0,
+            mean_anomaly_epoch_rad,
+            mean_motion_rad_per_s,
+        }
+    }
+
+    /// Validate that all elements are finite and physically sensible.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.semi_major_axis_au.is_finite() || self.semi_major_axis_au <= 0.0 {
+            return Err(format!(
+                "semi-major axis must be finite and positive, got {}",
+                self.semi_major_axis_au
+            ));
+        }
+        if !self.eccentricity.is_finite() || !(0.0..1.0).contains(&self.eccentricity) {
+            return Err(format!(
+                "eccentricity must be finite and in [0, 1), got {}",
+                self.eccentricity
+            ));
+        }
+        for (label, value) in [
+            ("inclination", self.inclination_rad),
+            (
+                "longitude of ascending node",
+                self.longitude_of_ascending_node_rad,
+            ),
+            ("argument of periapsis", self.argument_of_periapsis_rad),
+            ("mean anomaly epoch", self.mean_anomaly_epoch_rad),
+            ("mean motion", self.mean_motion_rad_per_s),
+        ] {
+            if !value.is_finite() {
+                return Err(format!("{label} must be finite, got {value}"));
+            }
+        }
+        if self.mean_motion_rad_per_s <= 0.0 {
+            return Err(format!(
+                "mean motion must be positive, got {}",
+                self.mean_motion_rad_per_s
+            ));
+        }
+        Ok(())
+    }
+
+    /// Unit ascending-node vector and the in-plane prograde vector perpendicular to it, tilt
+    /// applied toward `+Y` according to `inclination_rad`.
+    pub fn plane_basis(&self) -> (DVec3, DVec3) {
+        let (sin_node, cos_node) = self.longitude_of_ascending_node_rad.sin_cos();
+        let node = DVec3::new(cos_node, 0.0, sin_node);
+        let in_plane = DVec3::new(-sin_node, 0.0, cos_node);
+        let (sin_inc, cos_inc) = self.inclination_rad.sin_cos();
+        let tilted_prograde = in_plane * cos_inc + DVec3::Y * sin_inc;
+        (node, tilted_prograde)
+    }
+
+    /// Local position in AU at a given mean anomaly, shared by positions and sampled paths.
+    fn position_at_mean_anomaly_au(&self, mean_anomaly_rad: f64) -> DVec3 {
+        let e = if self.eccentricity == 0.0 {
+            return {
+                let (node, tilted) = self.plane_basis();
+                let angle = self.argument_of_periapsis_rad + mean_anomaly_rad;
+                (node * angle.cos() + tilted * angle.sin()) * self.semi_major_axis_au
+            };
+        } else {
+            self.eccentricity.clamp(0.0, 1.0 - f64::EPSILON)
+        };
+
+        // Solve Kepler's equation M = E - e sin(E) for eccentric anomaly E.
+        let two_pi = std::f64::consts::TAU;
+        let mut m = mean_anomaly_rad.rem_euclid(two_pi);
+        if m > std::f64::consts::PI {
+            m -= two_pi;
+        }
+        let mut eccentric_anomaly = m + e * m.sin();
+        for _ in 0..8 {
+            let f = eccentric_anomaly - e * eccentric_anomaly.sin() - m;
+            let f_prime = 1.0 - e * eccentric_anomaly.cos();
+            eccentric_anomaly -= f / f_prime;
+        }
+        let radius_factor = 1.0 - e * eccentric_anomaly.cos();
+        let true_anomaly =
+            ((1.0 - e * e).sqrt() * eccentric_anomaly.sin()).atan2(eccentric_anomaly.cos() - e);
+        let (node, tilted) = self.plane_basis();
+        let angle = self.argument_of_periapsis_rad + true_anomaly;
+        (node * angle.cos() + tilted * angle.sin()) * (self.semi_major_axis_au * radius_factor)
+    }
+
+    /// Local orbital position relative to the primary in AU at simulation time `sim_time`.
+    pub fn position_au(&self, sim_time: f64) -> DVec3 {
+        self.position_at_mean_anomaly_au(
+            self.mean_anomaly_epoch_rad + sim_time * self.mean_motion_rad_per_s,
+        )
+    }
+
+    /// Sample one closed orbit relative to the primary in AU using the same evaluator as
+    /// [`Self::position_au`]. The returned points are ordered by mean anomaly `0..2π`.
+    pub fn sample_path_au(&self, samples: usize) -> Vec<DVec3> {
+        let count = samples.max(3);
+        (0..count)
+            .map(|i| {
+                let mean_anomaly = (i as f64 / count as f64) * std::f64::consts::TAU;
+                self.position_at_mean_anomaly_au(mean_anomaly)
+            })
+            .collect()
+    }
+}
 
 /// Visual & geological archetype for a planet or moon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -50,11 +204,9 @@ pub struct PlanetDef {
     pub archetype: PlanetArchetype,
     pub seed: u64,
     pub radius_km: f64,
-    /// Orbit distance in AU (or around parent planet in planet-radii * 0.002 AU for moons).
-    pub orbit_radius_au: f64,
-    pub orbit_speed: f64,
-    pub orbit_phase: f64,
-    pub orbit_inclination: f64,
+    /// Explicit Keplerian orbit elements. Semi-major axis is in AU (heliocentric for planets,
+    /// parent-relative for moons).
+    pub orbit: OrbitalElements,
     pub axial_tilt: f64,
     pub rotation_speed: f64,
     pub parent_index: Option<usize>,
@@ -89,24 +241,40 @@ pub struct PlanetDef {
 }
 
 impl PlanetDef {
-    /// Compute the planet's heliocentric position in AU at simulation time `sim_time` (seconds).
-    pub fn orbital_position_au(&self, sim_time: f64, all_planets: &[PlanetDef]) -> DVec3 {
-        let angle = self.orbit_phase + sim_time * self.orbit_speed;
-        let x = angle.cos() * self.orbit_radius_au;
-        let z = angle.sin() * self.orbit_radius_au;
-        let y = (angle * 1.0).sin() * self.orbit_inclination.sin() * self.orbit_radius_au;
-        let local = DVec3::new(x, y, z);
-        if let Some(parent_idx) = self.parent_index
-            && let Some(parent) = all_planets.get(parent_idx)
-        {
-            return parent.orbital_position_au(sim_time, all_planets) + local;
-        }
-        local
-    }
-
     pub fn rotation_angle(&self, sim_time: f64) -> f64 {
         sim_time * self.rotation_speed + (self.seed % 360) as f64 * 0.01745
     }
+}
+
+/// Validate a moon's parent-relative orbit against its parent's radius, rings, and sensible bounds.
+pub fn validate_moon_orbit(moon: &PlanetDef, parent: &PlanetDef) -> Result<(), String> {
+    moon.orbit.validate()?;
+    if !parent.radius_km.is_finite() || parent.radius_km <= 0.0 {
+        return Err(format!(
+            "parent {} has invalid radius_km {}",
+            parent.name, parent.radius_km
+        ));
+    }
+    let parent_radius_au = planet_physical_radius_au(parent.radius_km);
+    let orbit_parent_radii = moon.orbit.semi_major_axis_au / parent_radius_au;
+    let min_radii = if parent.has_rings {
+        (parent.ring_outer as f64).max(1.0)
+    } else {
+        1.0
+    };
+    if orbit_parent_radii <= min_radii {
+        return Err(format!(
+            "moon {} orbits at {:.2} parent radii, inside parent radius/rings ({:.2})",
+            moon.name, orbit_parent_radii, min_radii
+        ));
+    }
+    if orbit_parent_radii > MAX_MOON_ORBIT_PARENT_RADII {
+        return Err(format!(
+            "moon {} orbits at {:.2} parent radii, beyond the plausible {} radius limit",
+            moon.name, orbit_parent_radii, MAX_MOON_ORBIT_PARENT_RADII
+        ));
+    }
+    Ok(())
 }
 
 /// Complete star system with host star and orbiting planets/moons.
@@ -122,6 +290,101 @@ pub struct StarSystem {
     pub star_radius_au: f64,
     pub luminosity: f32,
     pub planets: Vec<PlanetDef>,
+}
+
+impl StarSystem {
+    /// Validate every body's orbital elements, parent ordering, and moon distance bounds.
+    pub fn validate_orbits(&self) -> Result<(), String> {
+        for (idx, body) in self.planets.iter().enumerate() {
+            body.orbit
+                .validate()
+                .map_err(|err| format!("{}: {err}", body.name))?;
+            if let Some(parent_idx) = body.parent_index {
+                if parent_idx >= self.planets.len() || parent_idx == idx {
+                    return Err(format!(
+                        "{} has invalid parent index {parent_idx}",
+                        body.name
+                    ));
+                }
+                if parent_idx >= idx {
+                    return Err(format!(
+                        "{} parent {parent_idx} must precede child index {idx}",
+                        body.name
+                    ));
+                }
+                validate_moon_orbit(body, &self.planets[parent_idx])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute every body's position in AU at `sim_time`, resolving parent chains iteratively once
+    /// per body. Parents inherit their own parent offset, so moons are parent-relative.
+    pub fn body_positions_au(&self, sim_time: f64) -> Vec<DVec3> {
+        let count = self.planets.len();
+        let local_positions: Vec<DVec3> = self
+            .planets
+            .iter()
+            .map(|body| body.orbit.position_au(sim_time))
+            .collect();
+        let mut resolved: Vec<Option<DVec3>> = vec![None; count];
+
+        for start in 0..count {
+            if resolved[start].is_some() {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut current = Some(start);
+            let mut cycle_detected = false;
+            while let Some(index) = current {
+                if index >= count || resolved[index].is_some() {
+                    break;
+                }
+                if chain.contains(&index) {
+                    cycle_detected = true;
+                    break;
+                }
+                chain.push(index);
+                current = self.planets[index].parent_index;
+            }
+
+            let mut base = if cycle_detected {
+                DVec3::ZERO
+            } else {
+                current
+                    .filter(|&index| index < count)
+                    .and_then(|index| resolved[index])
+                    .unwrap_or(DVec3::ZERO)
+            };
+            for index in chain.into_iter().rev() {
+                base += local_positions[index];
+                resolved[index] = Some(base);
+            }
+        }
+
+        resolved
+            .into_iter()
+            .map(|position| position.unwrap_or(DVec3::ZERO))
+            .collect()
+    }
+
+    /// Heliocentric position in AU of a single body at `sim_time`.
+    pub fn body_position_au(&self, body_index: usize, sim_time: f64) -> DVec3 {
+        self.body_positions_au(sim_time)
+            .get(body_index)
+            .copied()
+            .unwrap_or(DVec3::ZERO)
+    }
+
+    /// Sample a body's orbit path relative to its parent (or the host star) in AU using the same
+    /// evaluator as [`Self::body_position_au`]. Translate by the parent's current position when
+    /// rendering a moon's orbit.
+    pub fn sample_orbit_path_au(&self, body_index: usize, samples: usize) -> Vec<DVec3> {
+        self.planets
+            .get(body_index)
+            .map(|body| body.orbit.sample_path_au(samples))
+            .unwrap_or_default()
+    }
 }
 
 /// Compact GPU-ready star point inside the spiral galaxy.
@@ -186,6 +449,11 @@ impl GalaxyUniverse {
     pub fn generate(seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         let systems = build_hero_systems();
+        for system in &systems {
+            if let Err(err) = system.validate_orbits() {
+                panic!("invalid orbital model in {}: {err}", system.name);
+            }
+        }
         let stars = generate_spiral_galaxy_stars(&mut rng, &systems);
         let nebulae = generate_galaxy_nebulae(&mut rng);
         let background_stars = generate_sky_dome_stars(&mut rng);
@@ -217,7 +485,7 @@ impl GalaxyUniverse {
                         subtitle: p.subtitle.clone(),
                         archetype: p.archetype.label().to_string(),
                         radius_km: p.radius_km,
-                        orbit_au: p.orbit_radius_au,
+                        orbit_au: p.orbit.semi_major_axis_au,
                         has_rings: p.has_rings,
                         is_moon: p.parent_index.is_some(),
                         accent_hex: rgb_to_hex(p.accent_color),
@@ -443,6 +711,11 @@ fn generate_sky_dome_stars(rng: &mut Rng) -> Vec<GalaxyStar> {
     stars
 }
 
+const HYPERION_RADIUS_KM: f64 = 46_000.0;
+/// Titanis orbits Hyperion at 20 parent radii (~0.00615 AU, outside Hyperion's rings and well
+/// inside a stable gas-giant satellite region).
+const TITANIS_ORBIT_HYPERION_RADII: f64 = 20.0;
+
 fn build_hero_systems() -> Vec<StarSystem> {
     vec![
         // System 0: Helios Prime — flagship showcase system
@@ -463,10 +736,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Volcanic,
                     seed: 7001,
                     radius_km: 4_820.0,
-                    orbit_radius_au: 0.58,
-                    orbit_speed: 0.042,
-                    orbit_phase: 0.9,
-                    orbit_inclination: 0.05,
+                    orbit: OrbitalElements::circular(0.58, 0.042, 0.9, 0.05),
                     axial_tilt: 0.12,
                     rotation_speed: 0.015,
                     parent_index: None,
@@ -499,10 +769,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Terran,
                     seed: 42019,
                     radius_km: 6_540.0,
-                    orbit_radius_au: 1.08,
-                    orbit_speed: 0.022,
-                    orbit_phase: 2.35,
-                    orbit_inclination: 0.02,
+                    orbit: OrbitalElements::circular(1.08, 0.022, 2.35, 0.02),
                     axial_tilt: 0.36,
                     rotation_speed: 0.011,
                     parent_index: None,
@@ -535,10 +802,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Desert,
                     seed: 91234,
                     radius_km: 5_210.0,
-                    orbit_radius_au: 1.65,
-                    orbit_speed: 0.014,
-                    orbit_phase: 4.1,
-                    orbit_inclination: 0.04,
+                    orbit: OrbitalElements::circular(1.65, 0.014, 4.1, 0.04),
                     axial_tilt: 0.42,
                     rotation_speed: 0.013,
                     parent_index: None,
@@ -571,10 +835,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Glacial,
                     seed: 33408,
                     radius_km: 7_420.0,
-                    orbit_radius_au: 2.38,
-                    orbit_speed: 0.009,
-                    orbit_phase: 5.55,
-                    orbit_inclination: 0.06,
+                    orbit: OrbitalElements::circular(2.38, 0.009, 5.55, 0.06),
                     axial_tilt: 0.44,
                     rotation_speed: 0.009,
                     parent_index: None,
@@ -606,11 +867,8 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     subtitle: "Colossal Ringed Gas Giant".into(),
                     archetype: PlanetArchetype::GasGiant,
                     seed: 55102,
-                    radius_km: 46_000.0,
-                    orbit_radius_au: 3.45,
-                    orbit_speed: 0.0055,
-                    orbit_phase: 1.15,
-                    orbit_inclination: 0.03,
+                    radius_km: HYPERION_RADIUS_KM,
+                    orbit: OrbitalElements::circular(3.45, 0.0055, 1.15, 0.03),
                     axial_tilt: 0.46,
                     rotation_speed: 0.025,
                     parent_index: None,
@@ -643,10 +901,12 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::RockyMoon,
                     seed: 88211,
                     radius_km: 2_680.0,
-                    orbit_radius_au: 0.22,
-                    orbit_speed: 0.065,
-                    orbit_phase: 0.55,
-                    orbit_inclination: 0.14,
+                    orbit: OrbitalElements::circular(
+                        parent_radii_to_au(HYPERION_RADIUS_KM, TITANIS_ORBIT_HYPERION_RADII),
+                        0.065,
+                        0.55,
+                        0.14,
+                    ),
                     axial_tilt: 0.08,
                     rotation_speed: 0.008,
                     parent_index: Some(4),
@@ -692,10 +952,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Bioluminescent,
                     seed: 61904,
                     radius_km: 7_150.0,
-                    orbit_radius_au: 1.35,
-                    orbit_speed: 0.018,
-                    orbit_phase: 1.8,
-                    orbit_inclination: 0.04,
+                    orbit: OrbitalElements::circular(1.35, 0.018, 1.8, 0.04),
                     axial_tilt: 0.31,
                     rotation_speed: 0.012,
                     parent_index: None,
@@ -728,10 +985,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Volcanic,
                     seed: 19044,
                     radius_km: 5_400.0,
-                    orbit_radius_au: 0.72,
-                    orbit_speed: 0.036,
-                    orbit_phase: 4.2,
-                    orbit_inclination: 0.07,
+                    orbit: OrbitalElements::circular(0.72, 0.036, 4.2, 0.07),
                     axial_tilt: 0.18,
                     rotation_speed: 0.014,
                     parent_index: None,
@@ -764,10 +1018,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Glacial,
                     seed: 77421,
                     radius_km: 8_800.0,
-                    orbit_radius_au: 2.45,
-                    orbit_speed: 0.008,
-                    orbit_phase: 0.4,
-                    orbit_inclination: 0.05,
+                    orbit: OrbitalElements::circular(2.45, 0.008, 0.4, 0.05),
                     axial_tilt: 0.38,
                     rotation_speed: 0.01,
                     parent_index: None,
@@ -813,10 +1064,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Desert,
                     seed: 51203,
                     radius_km: 6_900.0,
-                    orbit_radius_au: 1.24,
-                    orbit_speed: 0.019,
-                    orbit_phase: 3.1,
-                    orbit_inclination: 0.05,
+                    orbit: OrbitalElements::circular(1.24, 0.019, 3.1, 0.05),
                     axial_tilt: 0.48,
                     rotation_speed: 0.01,
                     parent_index: None,
@@ -849,10 +1097,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Terran,
                     seed: 80112,
                     radius_km: 6_180.0,
-                    orbit_radius_au: 2.05,
-                    orbit_speed: 0.011,
-                    orbit_phase: 0.8,
-                    orbit_inclination: 0.03,
+                    orbit: OrbitalElements::circular(2.05, 0.011, 0.8, 0.03),
                     axial_tilt: 0.28,
                     rotation_speed: 0.012,
                     parent_index: None,
@@ -898,10 +1143,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Terran,
                     seed: 22481,
                     radius_km: 6_840.0,
-                    orbit_radius_au: 1.48,
-                    orbit_speed: 0.016,
-                    orbit_phase: 5.0,
-                    orbit_inclination: 0.03,
+                    orbit: OrbitalElements::circular(1.48, 0.016, 5.0, 0.03),
                     axial_tilt: 0.24,
                     rotation_speed: 0.014,
                     parent_index: None,
@@ -934,10 +1176,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::GasGiant,
                     seed: 67811,
                     radius_km: 41_000.0,
-                    orbit_radius_au: 2.95,
-                    orbit_speed: 0.007,
-                    orbit_phase: 2.1,
-                    orbit_inclination: 0.04,
+                    orbit: OrbitalElements::circular(2.95, 0.007, 2.1, 0.04),
                     axial_tilt: 0.35,
                     rotation_speed: 0.028,
                     parent_index: None,
@@ -983,10 +1222,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Terran,
                     seed: 99301,
                     radius_km: 6_720.0,
-                    orbit_radius_au: 1.28,
-                    orbit_speed: 0.017,
-                    orbit_phase: 1.4,
-                    orbit_inclination: 0.02,
+                    orbit: OrbitalElements::circular(1.28, 0.017, 1.4, 0.02),
                     axial_tilt: 0.30,
                     rotation_speed: 0.011,
                     parent_index: None,
@@ -1019,10 +1255,7 @@ fn build_hero_systems() -> Vec<StarSystem> {
                     archetype: PlanetArchetype::Bioluminescent,
                     seed: 44129,
                     radius_km: 5_940.0,
-                    orbit_radius_au: 2.18,
-                    orbit_speed: 0.010,
-                    orbit_phase: 4.7,
-                    orbit_inclination: 0.06,
+                    orbit: OrbitalElements::circular(2.18, 0.010, 4.7, 0.06),
                     axial_tilt: 0.40,
                     rotation_speed: 0.012,
                     parent_index: None,
@@ -1163,7 +1396,7 @@ mod tests {
                 assert_eq!(planet.name, def.name);
                 assert_eq!(planet.archetype, def.archetype.label());
                 assert_eq!(planet.radius_km, def.radius_km);
-                assert_eq!(planet.orbit_au, def.orbit_radius_au);
+                assert_eq!(planet.orbit_au, def.orbit.semi_major_axis_au);
                 assert_eq!(planet.has_rings, def.has_rings);
                 assert_eq!(planet.is_moon, def.parent_index.is_some());
             }
@@ -1200,46 +1433,297 @@ mod tests {
         assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6]);
     }
 
+    fn assert_vec_close(actual: DVec3, expected: DVec3, tol: f64, label: &str) {
+        let error = (actual - expected).length();
+        assert!(
+            error <= tol,
+            "{label}: expected {expected:?}, got {actual:?} (error {error})"
+        );
+    }
+
+    fn time_for_mean_anomaly(orbit: &OrbitalElements, mean_anomaly_rad: f64) -> f64 {
+        (mean_anomaly_rad - orbit.mean_anomaly_epoch_rad) / orbit.mean_motion_rad_per_s
+    }
+
     #[test]
-    fn planetary_orbits_and_rotation_are_consistent() {
+    fn orbital_positions_lie_on_sampled_paths() {
+        let universe = test_universe();
+        const SAMPLES: usize = 256;
+
+        for system in &universe.systems {
+            let positions = system.body_positions_au(12.5);
+            assert_eq!(positions.len(), system.planets.len());
+            assert!(positions.iter().all(|p| p.is_finite()));
+
+            for (idx, body) in system.planets.iter().enumerate() {
+                let path = system.sample_orbit_path_au(idx, SAMPLES);
+                assert_eq!(path.len(), SAMPLES);
+                assert!(path.iter().all(|p| p.is_finite()));
+
+                let (node, tilted) = body.orbit.plane_basis();
+                let normal = node.cross(tilted);
+                let offset = if let Some(parent_idx) = body.parent_index {
+                    positions[idx] - positions[parent_idx]
+                } else {
+                    positions[idx]
+                };
+                assert!(
+                    (offset.length() - body.orbit.semi_major_axis_au).abs() < 1e-9,
+                    "{} should follow its configured circular radius",
+                    body.name
+                );
+                assert!(
+                    offset.dot(normal).abs() < 1e-12,
+                    "{} position should stay in its orbit plane",
+                    body.name
+                );
+                for point in &path {
+                    assert!(
+                        point.dot(normal).abs() < 1e-12,
+                        "{} path should stay in its orbit plane",
+                        body.name
+                    );
+                    assert!(
+                        (point.length() - body.orbit.semi_major_axis_au).abs() < 1e-9,
+                        "{} path sample should share the orbit radius",
+                        body.name
+                    );
+                }
+
+                for &sample_idx in &[0usize, 1, SAMPLES / 4, SAMPLES / 2, SAMPLES - 1] {
+                    let mean_anomaly = (sample_idx as f64 / SAMPLES as f64) * std::f64::consts::TAU;
+                    let t = time_for_mean_anomaly(&body.orbit, mean_anomaly);
+                    let at_t = system.body_positions_au(t);
+                    let local = if let Some(parent_idx) = body.parent_index {
+                        at_t[idx] - at_t[parent_idx]
+                    } else {
+                        at_t[idx]
+                    };
+                    assert_vec_close(
+                        local,
+                        path[sample_idx],
+                        1e-9,
+                        &format!("{} position/path at sample {sample_idx}", body.name),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn orbit_evaluation_is_deterministic_continuous_and_rotates() {
         let universe = test_universe();
         let system = &universe.systems[0];
         let planet = &system.planets[1];
 
-        let p0 = planet.orbital_position_au(0.0, &system.planets);
-        let expected_r = planet.orbit_radius_au * planet.orbit_inclination.sin().abs().max(0.0);
+        let p0 = system.body_position_au(1, 0.0);
+        let p_later = system.body_position_au(1, 1.0);
+        let p_close = system.body_position_au(1, 1e-4);
         assert!(p0.is_finite());
-        let radial_xz = (p0.x * p0.x + p0.z * p0.z).sqrt();
-        assert!(
-            (radial_xz - planet.orbit_radius_au).abs() < 1e-9,
-            "xz orbit radius mismatch: {radial_xz}"
-        );
-        assert!(p0.y.abs() <= expected_r + 1e-9);
-
-        // Orbits are deterministic and continuous between close samples.
-        let p_later = planet.orbital_position_au(1.0, &system.planets);
-        let p_close = planet.orbital_position_au(1e-4, &system.planets);
         assert!((p_later - p0).length() > 0.0);
         assert!((p_close - p0).length() < 1e-3);
 
-        // Rotation advances monotonically with time and has a deterministic seed phase.
         let angle0 = planet.rotation_angle(0.0);
         let angle1 = planet.rotation_angle(10.0);
         assert!((angle1 - angle0 - 10.0 * planet.rotation_speed).abs() < 1e-9);
+    }
 
-        // A moon's position is offset from its parent planet's position.
+    #[test]
+    fn inclination_signs_agree_between_positions_and_paths() {
+        let positive = OrbitalElements::circular(1.5, 0.1, 0.0, 0.35);
+        let (node, tilted) = positive.plane_basis();
+        assert!((node.length() - 1.0).abs() < 1e-12);
+        assert!((tilted.length() - 1.0).abs() < 1e-12);
+        assert!(node.dot(tilted).abs() < 1e-12);
+        assert!(tilted.y > 0.0, "positive inclination should tilt toward +Y");
+
+        let path = positive.sample_path_au(64);
+        let quarter_time = time_for_mean_anomaly(&positive, std::f64::consts::FRAC_PI_2);
+        let quarter_pos = positive.position_au(quarter_time);
+        assert!(quarter_pos.y > 0.0);
+        assert!(path[16].y > 0.0);
+        assert!((quarter_pos.y - 1.5 * 0.35_f64.sin()).abs() < 1e-12);
+        assert_vec_close(
+            quarter_pos,
+            path[16],
+            1e-12,
+            "positive inclination position vs path",
+        );
+
+        let mut negative = positive;
+        negative.inclination_rad = -0.35;
+        let negative_path = negative.sample_path_au(64);
+        let negative_pos = negative.position_au(quarter_time);
+        assert!(negative_pos.y < 0.0);
+        assert!(negative_path[16].y < 0.0);
+        assert_vec_close(
+            negative_pos,
+            negative_path[16],
+            1e-12,
+            "negative inclination position vs path",
+        );
+
+        let rotated = OrbitalElements {
+            longitude_of_ascending_node_rad: 0.8,
+            argument_of_periapsis_rad: 1.2,
+            ..positive
+        };
+        let rotated_path = rotated.sample_path_au(96);
+        let (node, tilted) = rotated.plane_basis();
+        let normal = node.cross(tilted);
+        for point in &rotated_path {
+            assert!(point.dot(normal).abs() < 1e-12);
+        }
+        for sample_idx in [0usize, 7, 24, 55, 95] {
+            let mean_anomaly = (sample_idx as f64 / 96.0) * std::f64::consts::TAU;
+            let t = time_for_mean_anomaly(&rotated, mean_anomaly);
+            assert_vec_close(
+                rotated.position_au(t),
+                rotated_path[sample_idx],
+                1e-12,
+                &format!("rotated orbit sample {sample_idx}"),
+            );
+        }
+    }
+
+    #[test]
+    fn eccentric_orbits_use_the_same_kepler_evaluator_for_paths() {
+        let orbit = OrbitalElements {
+            eccentricity: 0.25,
+            ..OrbitalElements::circular(2.0, 0.05, 0.7, 0.2)
+        };
+        let path = orbit.sample_path_au(128);
+        let min_radius = path
+            .iter()
+            .map(|p| p.length())
+            .fold(f64::INFINITY, f64::min);
+        let max_radius = path.iter().map(|p| p.length()).fold(0.0_f64, f64::max);
+        assert!((min_radius - 2.0 * (1.0 - 0.25)).abs() < 1e-9);
+        assert!((max_radius - 2.0 * (1.0 + 0.25)).abs() < 1e-9);
+
+        for sample_idx in [0usize, 1, 32, 64, 127] {
+            let mean_anomaly = (sample_idx as f64 / 128.0) * std::f64::consts::TAU;
+            let t = time_for_mean_anomaly(&orbit, mean_anomaly);
+            assert_vec_close(
+                orbit.position_au(t),
+                path[sample_idx],
+                1e-9,
+                &format!("eccentric orbit sample {sample_idx}"),
+            );
+        }
+    }
+
+    #[test]
+    fn parent_chains_are_ordered_and_batch_positions_match_single_body_api() {
+        let universe = test_universe();
+        let system = &universe.systems[0];
+        let batch = system.body_positions_au(7.25);
+        for (idx, body) in system.planets.iter().enumerate() {
+            assert_vec_close(
+                batch[idx],
+                system.body_position_au(idx, 7.25),
+                1e-12,
+                &format!("{} batch vs single position", body.name),
+            );
+            if let Some(parent_idx) = body.parent_index {
+                assert!(parent_idx < idx, "parents must precede children in catalog");
+            }
+        }
+
         let moon = &system.planets[5];
         let parent_idx = moon.parent_index.expect("Titanis should have a parent");
-        let parent_pos = system.planets[parent_idx].orbital_position_au(12.5, &system.planets);
-        let moon_pos = moon.orbital_position_au(12.5, &system.planets);
+        assert_eq!(parent_idx, 4);
+        assert_eq!(system.planets[parent_idx].name, "Hyperion");
+
+        let parent_pos = system.body_position_au(parent_idx, 12.5);
+        let moon_pos = system.body_position_au(5, 12.5);
         let offset = moon_pos - parent_pos;
-        let offset_xz = (offset.x * offset.x + offset.z * offset.z).sqrt();
-        assert!(
-            (offset_xz - moon.orbit_radius_au).abs() < 1e-9,
-            "moon should orbit at its configured parent-relative radius"
+        assert!((offset.length() - moon.orbit.semi_major_axis_au).abs() < 1e-9);
+        assert_vec_close(
+            moon_pos,
+            parent_pos + moon.orbit.position_au(12.5),
+            1e-12,
+            "moon inherits parent position",
         );
-        assert!(offset.y.abs() <= moon.orbit_radius_au * moon.orbit_inclination.sin().abs() + 1e-9);
-        assert!(offset.length() > 0.0);
+
+        let path = system.sample_orbit_path_au(5, 128);
+        let expected_point = path[31];
+        let mean_anomaly = (31.0 / 128.0) * std::f64::consts::TAU;
+        let t = time_for_mean_anomaly(&moon.orbit, mean_anomaly);
+        let parent_at_t = system.body_position_au(parent_idx, t);
+        let moon_at_t = system.body_position_au(5, t);
+        assert_vec_close(
+            moon_at_t - parent_at_t,
+            expected_point,
+            1e-9,
+            "moon offset should lie on its sampled parent-relative path",
+        );
+        assert_vec_close(
+            moon_at_t,
+            parent_at_t + expected_point,
+            1e-9,
+            "moon world position should inherit its parent",
+        );
+    }
+
+    #[test]
+    fn moon_orbits_use_explicit_parent_radii_and_validation() {
+        let universe = test_universe();
+        let mut moon_count = 0;
+
+        for system in &universe.systems {
+            for (idx, body) in system.planets.iter().enumerate() {
+                body.orbit
+                    .validate()
+                    .unwrap_or_else(|err| panic!("{}: {err}", body.name));
+                assert!(body.orbit.inclination_rad.is_finite());
+                if let Some(parent_idx) = body.parent_index {
+                    assert!(parent_idx < idx, "parent must be ordered before child");
+                    let parent = &system.planets[parent_idx];
+                    validate_moon_orbit(body, parent).unwrap_or_else(|err| panic!("{err}"));
+                    moon_count += 1;
+
+                    let parent_radius_au = planet_physical_radius_au(parent.radius_km);
+                    let orbit_parent_radii = body.orbit.semi_major_axis_au / parent_radius_au;
+                    assert!(
+                        (orbit_parent_radii - TITANIS_ORBIT_HYPERION_RADII).abs() < 1e-9,
+                        "Titanis should be defined in parent radii"
+                    );
+                    assert!(orbit_parent_radii > parent.ring_outer as f64);
+                    assert!(body.orbit.semi_major_axis_au > 0.001);
+                    assert!(body.orbit.semi_major_axis_au < 0.05);
+                } else {
+                    assert!(body.orbit.semi_major_axis_au > system.star_radius_au);
+                    let position = system.body_position_au(idx, 4.0);
+                    assert!((position.length() - body.orbit.semi_major_axis_au).abs() < 1e-9);
+                }
+            }
+        }
+        assert_eq!(moon_count, 1, "Titanis is the only catalog moon");
+
+        let system = &universe.systems[0];
+        let moon = &system.planets[5];
+        let parent = &system.planets[4];
+
+        let mut old_implausible = moon.clone();
+        old_implausible.orbit.semi_major_axis_au = 0.22;
+        assert!(validate_moon_orbit(&old_implausible, parent).is_err());
+
+        let mut inside_rings = moon.clone();
+        inside_rings.orbit.semi_major_axis_au = parent_radii_to_au(parent.radius_km, 1.5);
+        assert!(validate_moon_orbit(&inside_rings, parent).is_err());
+
+        let mut too_far = moon.clone();
+        too_far.orbit.semi_major_axis_au =
+            parent_radii_to_au(parent.radius_km, MAX_MOON_ORBIT_PARENT_RADII + 1.0);
+        assert!(validate_moon_orbit(&too_far, parent).is_err());
+
+        let mut invalid_elements = moon.orbit;
+        invalid_elements.mean_motion_rad_per_s = f64::NAN;
+        assert!(invalid_elements.validate().is_err());
+        invalid_elements = moon.orbit;
+        invalid_elements.eccentricity = 1.0;
+        assert!(invalid_elements.validate().is_err());
     }
 
     #[test]

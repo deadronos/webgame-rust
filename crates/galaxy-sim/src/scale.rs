@@ -41,7 +41,7 @@
 use glam::DVec3;
 
 use crate::math::smoothstep;
-use crate::universe::PlanetArchetype;
+use crate::universe::{PlanetArchetype, StarSystem};
 
 /// Kilometres per astronomical unit (IAU 2012 exact definition).
 pub const KM_PER_AU: f64 = 149_597_870.7;
@@ -136,6 +136,90 @@ pub fn planet_physical_radius_au(radius_km: f64) -> f64 {
 #[inline]
 pub fn planet_visual_radius_au(radius_km: f64) -> f64 {
     (radius_km / 6_371.0).powf(0.45) * 0.022
+}
+
+/// Minimum rendered center separation for a tight moon, as a multiple of the sum of
+/// the parent and moon visual radii.
+///
+/// A physical moon orbit can be far smaller than the stylized visual spheres (for
+/// example Titanis's ~0.00615 AU orbit vs. Hyperion's ~0.0535 AU visual radius), which
+/// would otherwise place the moon and its camera inside the parent's rendered volume.
+/// Rendering therefore scales only the parent-relative orbital offset radially so the
+/// moon clears both visual spheres with intentional framing margin. The chosen factor
+/// preserves the prior Hyperion/Titanis visual framing (~4.1 parent visual radii).
+pub const VISUAL_MOON_CLEARANCE_FACTOR: f64 = 3.0;
+
+/// Radial visual-orbit scale for a moon whose physical orbit lies inside the combined
+/// parent + moon visual radii. Returns `1.0` for orbits that already clear both visual
+/// spheres, so unrelated bodies keep their physical orbital offsets unchanged.
+pub fn visual_orbit_scale_for_moon(
+    physical_semi_major_axis_au: f64,
+    parent_radius_km: f64,
+    body_radius_km: f64,
+) -> f64 {
+    if !physical_semi_major_axis_au.is_finite() || physical_semi_major_axis_au <= 0.0 {
+        return 1.0;
+    }
+    let combined_visual_radii =
+        planet_visual_radius_au(parent_radius_km) + planet_visual_radius_au(body_radius_km);
+    let minimum_visual_orbit = combined_visual_radii * VISUAL_MOON_CLEARANCE_FACTOR;
+    (minimum_visual_orbit / physical_semi_major_axis_au).max(1.0)
+}
+
+/// Visual-orbit scale for one body in a system (`1.0` for planets and clearing moons).
+pub fn visual_orbit_scale_for_body(system: &StarSystem, body_index: usize) -> f64 {
+    let Some(body) = system.planets.get(body_index) else {
+        return 1.0;
+    };
+    let Some(parent_idx) = body.parent_index else {
+        return 1.0;
+    };
+    let Some(parent) = system.planets.get(parent_idx) else {
+        return 1.0;
+    };
+    visual_orbit_scale_for_moon(
+        body.orbit.semi_major_axis_au,
+        parent.radius_km,
+        body.radius_km,
+    )
+}
+
+/// Rendered body positions in the system AU frame: physical heliocentric positions with
+/// tight moons' parent-relative offsets radially scaled by
+/// [`visual_orbit_scale_for_body`]. Physical positions remain available via
+/// `StarSystem::body_positions_au` for telemetry and orbital validation.
+pub fn visual_body_positions_au(system: &StarSystem, sim_time: f64) -> Vec<DVec3> {
+    let mut positions = vec![DVec3::ZERO; system.planets.len()];
+    for (idx, body) in system.planets.iter().enumerate() {
+        let local = body.orbit.position_au(sim_time) * visual_orbit_scale_for_body(system, idx);
+        positions[idx] = match body
+            .parent_index
+            .and_then(|parent_idx| positions.get(parent_idx))
+        {
+            Some(parent_position) => *parent_position + local,
+            None => local,
+        };
+    }
+    positions
+}
+
+/// Rendered heliocentric position of a single body in the system AU frame.
+pub fn visual_body_position_au(system: &StarSystem, body_index: usize, sim_time: f64) -> DVec3 {
+    visual_body_positions_au(system, sim_time)
+        .get(body_index)
+        .copied()
+        .unwrap_or(DVec3::ZERO)
+}
+
+/// Sample a body's rendered orbit path relative to its parent (or host star), applying
+/// the same radial visual-orbit scale as [`visual_body_positions_au`].
+pub fn visual_orbit_path_au(system: &StarSystem, body_index: usize, samples: usize) -> Vec<DVec3> {
+    let scale_factor = visual_orbit_scale_for_body(system, body_index);
+    system
+        .sample_orbit_path_au(body_index, samples)
+        .into_iter()
+        .map(|point| point * scale_factor)
+        .collect()
 }
 
 /// Clamp an altitude to the single authoritative zoom range.
@@ -376,10 +460,11 @@ mod tests {
             1e-15,
         );
 
-        let sample_at = |planet: &crate::universe::PlanetDef,
+        let sample_at = |planet_index: usize,
+                         planet: &crate::universe::PlanetDef,
                          system: &crate::universe::StarSystem,
                          alt: f64| {
-            let p_pos = planet.orbital_position_au(0.0, &system.planets);
+            let p_pos = system.body_position_au(planet_index, 0.0);
             let dir = if p_pos.length_squared() > 0.0 {
                 -p_pos.normalize()
             } else {
@@ -394,21 +479,41 @@ mod tests {
         };
 
         for sys in &universe.systems {
-            for planet in &sys.planets {
-                let surface = sample_at(planet, sys, preset_alt_radii(0, planet.archetype));
+            for (planet_idx, planet) in sys.planets.iter().enumerate() {
+                let surface = sample_at(
+                    planet_idx,
+                    planet,
+                    sys,
+                    preset_alt_radii(0, planet.archetype),
+                );
                 if planet.archetype == PlanetArchetype::GasGiant {
                     assert_eq!(surface.regime, ScaleRegime::PlanetaryOrbit);
                 } else {
                     assert_eq!(surface.regime, ScaleRegime::AtmosphericSurface);
                 }
 
-                let orbit = sample_at(planet, sys, preset_alt_radii(1, planet.archetype));
+                let orbit = sample_at(
+                    planet_idx,
+                    planet,
+                    sys,
+                    preset_alt_radii(1, planet.archetype),
+                );
                 assert_eq!(orbit.regime, ScaleRegime::PlanetaryOrbit);
 
-                let system = sample_at(planet, sys, preset_alt_radii(2, planet.archetype));
+                let system = sample_at(
+                    planet_idx,
+                    planet,
+                    sys,
+                    preset_alt_radii(2, planet.archetype),
+                );
                 assert_eq!(system.regime, ScaleRegime::StarSystem);
 
-                let galaxy = sample_at(planet, sys, preset_alt_radii(3, planet.archetype));
+                let galaxy = sample_at(
+                    planet_idx,
+                    planet,
+                    sys,
+                    preset_alt_radii(3, planet.archetype),
+                );
                 assert_eq!(galaxy.regime, ScaleRegime::GalacticSector);
                 assert!(galaxy.galaxy_distance_ly > 0.0);
             }
@@ -418,10 +523,11 @@ mod tests {
     #[test]
     fn readme_galaxy_reach_is_reachable_for_every_body_at_max_zoom() {
         let universe = test_universe();
-        let max_sample = |planet: &crate::universe::PlanetDef,
+        let max_sample = |planet_index: usize,
+                          planet: &crate::universe::PlanetDef,
                           system: &crate::universe::StarSystem,
                           toward_star: bool| {
-            let p_pos = planet.orbital_position_au(0.0, &system.planets);
+            let p_pos = system.body_position_au(planet_index, 0.0);
             let dir = if p_pos.length_squared() > 0.0 {
                 if toward_star {
                     -p_pos.normalize()
@@ -440,9 +546,9 @@ mod tests {
         };
 
         for sys in &universe.systems {
-            for planet in &sys.planets {
+            for (planet_idx, planet) in sys.planets.iter().enumerate() {
                 for toward_star in [true, false] {
-                    let sample = max_sample(planet, sys, toward_star);
+                    let sample = max_sample(planet_idx, planet, sys, toward_star);
                     assert!(
                         sample.galaxy_distance_ly >= README_GALAXY_REACH_LY,
                         "{} / {} only reaches {:.0} ly at max zoom (toward_star={toward_star})",
@@ -546,7 +652,7 @@ mod tests {
         let universe: &GalaxyUniverse = test_universe();
         let sys = &universe.systems[0];
         let planet = &sys.planets[1];
-        let p_pos = planet.orbital_position_au(0.0, &sys.planets);
+        let p_pos = sys.body_position_au(1, 0.0);
         let cam_rel = DVec3::new(0.8, 0.4, 0.2) * 3.0;
         let sample = ScaleSample::derive(planet.radius_km, p_pos, sys.galaxy_pos_ly, cam_rel);
 
@@ -574,5 +680,113 @@ mod tests {
         assert!((sample.galaxy_cam_ly - expected_galaxy_cam).length() < 1e-9);
         assert_close(sample.alt_radii, (cam_rel.length() - 1.0).max(0.0), 1e-12);
         assert_close(sample.galaxy_alpha + sample.system_alpha, 1.0, 1e-15);
+    }
+
+    #[test]
+    fn tight_moons_get_visual_orbit_clearance_while_planets_stay_physical() {
+        let universe = test_universe();
+        let system = &universe.systems[0];
+        let hyperion = &system.planets[4];
+        let titanis = &system.planets[5];
+        assert_eq!(titanis.parent_index, Some(4));
+
+        let parent_visual = planet_visual_radius_au(hyperion.radius_km);
+        let moon_visual = planet_visual_radius_au(titanis.radius_km);
+        let physical_orbit = titanis.orbit.semi_major_axis_au;
+        assert!(
+            physical_orbit < parent_visual,
+            "Titanis physical orbit should be inside Hyperion's visual sphere for this regression"
+        );
+
+        let scale_factor =
+            visual_orbit_scale_for_moon(physical_orbit, hyperion.radius_km, titanis.radius_km);
+        assert!(scale_factor > 1.0);
+        assert_eq!(visual_orbit_scale_for_body(system, 5), scale_factor);
+        let rendered_separation = physical_orbit * scale_factor;
+        assert!(rendered_separation > parent_visual + moon_visual);
+        assert_close(
+            rendered_separation,
+            (parent_visual + moon_visual) * VISUAL_MOON_CLEARANCE_FACTOR,
+            1e-12,
+        );
+        assert_eq!(
+            visual_orbit_scale_for_moon(1.0, hyperion.radius_km, titanis.radius_km),
+            1.0,
+            "a moon whose physical orbit already clears the visual spheres stays unscaled"
+        );
+
+        for (sys_idx, sys) in universe.systems.iter().enumerate() {
+            for (body_idx, body) in sys.planets.iter().enumerate() {
+                if body.parent_index.is_none() {
+                    assert_eq!(
+                        visual_orbit_scale_for_body(sys, body_idx),
+                        1.0,
+                        "unrelated planet {} in system {sys_idx} should keep its physical orbit",
+                        body.name
+                    );
+                    assert!(
+                        (visual_body_position_au(sys, body_idx, 3.25)
+                            - sys.body_position_au(body_idx, 3.25))
+                        .length()
+                            < 1e-12
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn visual_body_positions_and_paths_agree_with_scaled_orbital_model() {
+        let universe = test_universe();
+        const SAMPLES: usize = 128;
+
+        for system in &universe.systems {
+            let physical_positions = system.body_positions_au(5.0);
+            let visual_positions = visual_body_positions_au(system, 5.0);
+            assert!(visual_positions.iter().all(|p| p.is_finite()));
+
+            for (idx, body) in system.planets.iter().enumerate() {
+                let scale_factor = visual_orbit_scale_for_body(system, idx);
+                let path = visual_orbit_path_au(system, idx, SAMPLES);
+                let physical_path = system.sample_orbit_path_au(idx, SAMPLES);
+                assert_eq!(path.len(), SAMPLES);
+                for (visual_point, physical_point) in path.iter().zip(&physical_path) {
+                    assert!((*visual_point - *physical_point * scale_factor).length() < 1e-12);
+                }
+
+                if let Some(parent_idx) = body.parent_index {
+                    let visual_offset = visual_positions[idx] - visual_positions[parent_idx];
+                    let physical_offset = physical_positions[idx] - physical_positions[parent_idx];
+                    assert!(
+                        (visual_offset.length() - physical_offset.length() * scale_factor).abs()
+                            < 1e-12
+                    );
+                    let parent_visual =
+                        planet_visual_radius_au(system.planets[parent_idx].radius_km);
+                    let body_visual = planet_visual_radius_au(body.radius_km);
+                    assert!(
+                        visual_offset.length() > parent_visual + body_visual,
+                        "{} should render outside its parent's visual sphere",
+                        body.name
+                    );
+
+                    let sample_idx = SAMPLES / 4;
+                    let mean_anomaly = (sample_idx as f64 / SAMPLES as f64) * std::f64::consts::TAU;
+                    let t = (mean_anomaly - body.orbit.mean_anomaly_epoch_rad)
+                        / body.orbit.mean_motion_rad_per_s;
+                    let at_t = visual_body_positions_au(system, t);
+                    let local_at_t = at_t[idx] - at_t[parent_idx];
+                    assert!((local_at_t - path[sample_idx]).length() < 1e-9);
+                } else {
+                    assert_eq!(scale_factor, 1.0);
+                    assert!((visual_positions[idx] - physical_positions[idx]).length() < 1e-12);
+                    assert!(
+                        (visual_body_position_au(system, idx, 5.0) - visual_positions[idx])
+                            .length()
+                            < 1e-12
+                    );
+                }
+            }
+        }
     }
 }
