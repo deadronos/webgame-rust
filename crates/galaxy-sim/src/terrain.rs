@@ -311,11 +311,13 @@ pub struct VisiblePatch<'a> {
 
 /// Adaptive 6-face Cube-Sphere Quadtree for a single focused planet.
 pub struct PlanetQuadtree {
+    gl: Gl,
     pub planet_id: usize,
     pub system_index: usize,
     roots: Vec<QuadNode>,
     shared_ibo: WebGlBuffer,
     index_count: i32,
+    destroyed: bool,
     pub active_patch_count: usize,
     pub max_active_depth: u8,
 }
@@ -353,16 +355,29 @@ impl PlanetQuadtree {
         let mut roots = Vec::with_capacity(6);
         for face in 0..6 {
             let mut root = QuadNode::new(face, 0, -1.0, -1.0, 2.0, planet);
-            root.gpu = Some(build_patch_gpu(gl, &shared_ibo, &root, planet)?);
-            roots.push(root);
+            match build_patch_gpu(gl, &shared_ibo, &root, planet) {
+                Ok(gpu) => {
+                    root.gpu = Some(gpu);
+                    roots.push(root);
+                }
+                Err(err) => {
+                    for root in &mut roots {
+                        root.free_gpu(gl);
+                    }
+                    gl.delete_buffer(Some(&shared_ibo));
+                    return Err(err);
+                }
+            }
         }
 
         Ok(Self {
+            gl: gl.clone(),
             planet_id: planet.id,
             system_index,
             roots,
             shared_ibo,
             index_count: indices.len() as i32,
+            destroyed: false,
             active_patch_count: 6,
             max_active_depth: 0,
         })
@@ -418,11 +433,21 @@ impl PlanetQuadtree {
         out
     }
 
-    pub fn destroy(&mut self, gl: &Gl) {
-        for root in &mut self.roots {
-            root.free_gpu(gl);
+    pub fn destroy(&mut self) {
+        if self.destroyed {
+            return;
         }
-        gl.delete_buffer(Some(&self.shared_ibo));
+        self.destroyed = true;
+        for root in &mut self.roots {
+            root.free_gpu(&self.gl);
+        }
+        self.gl.delete_buffer(Some(&self.shared_ibo));
+    }
+}
+
+impl Drop for PlanetQuadtree {
+    fn drop(&mut self) {
+        self.destroy();
     }
 }
 
@@ -643,9 +668,13 @@ fn build_patch_gpu(
     let vao = gl
         .create_vertex_array()
         .ok_or_else(|| "Failed to create patch VAO".to_string())?;
-    let vbo = gl
-        .create_buffer()
-        .ok_or_else(|| "Failed to create patch VBO".to_string())?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("Failed to create patch VBO".to_string());
+        }
+    };
 
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
