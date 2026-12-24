@@ -144,11 +144,12 @@ describe("FlightDeckHud shortcuts", () => {
     expect(calls.setPaused).toEqual([true]);
     expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("true");
     expect(byId("btn-pause").textContent).toBe("Resume");
-    expect(byId("a11y-status").textContent).toBe("Orbital simulation paused");
+    expect(byId("a11y-status").textContent).toBe("World simulation paused");
     hud.handleShortcut("Space");
     expect(calls.setPaused).toEqual([true, false]);
     expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
     expect(byId("btn-pause").textContent).toBe("Pause");
+    expect(byId("a11y-status").textContent).toBe("World simulation resumed");
 
     hud.handleShortcut("KeyO");
     expect(calls.setShowOrbits).toEqual([false]);
@@ -234,6 +235,11 @@ describe("FlightDeckHud controls", () => {
 
   it("wires zoom preset buttons and range sliders", () => {
     const { calls } = setup();
+
+    const timeScaleLabel = document.querySelector('label[for="slider-timescale"]');
+    expect(timeScaleLabel?.textContent).toContain("World Time Scale");
+    expect(byId<HTMLInputElement>("slider-timescale").title).toContain("world time only");
+    expect(byId("btn-pause").title).toContain("world simulation");
 
     const zoomButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-zoom]"));
     expect(zoomButtons).toHaveLength(8);

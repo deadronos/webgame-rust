@@ -7,6 +7,13 @@ import { PointerTracker } from "./pointerTracker.ts";
 
 const CONTEXT_RESTORE_TIMEOUT_MS = 10_000;
 
+/**
+ * Single wall-clock frame-delta policy shared with the Rust engine (`MAX_FRAME_DT_SECONDS`).
+ * Deltas are clamped to `[0, MAX_FRAME_DT_SECONDS]`; there is intentionally no minimum delta, so
+ * pauses/tab suspensions never inject synthetic motion.
+ */
+export const MAX_FRAME_DT_SECONDS = 0.08;
+
 export interface GalaxyClientOptions {
   readonly canvas: HTMLCanvasElement;
   readonly onTelemetry: (snapshot: TelemetrySnapshot) => void;
@@ -170,12 +177,15 @@ export class GalaxyClient {
       if (this.disposed || this.contextLost) return;
 
       const elapsedSeconds = (now - this.lastTimestamp) / 1000;
-      const dt = Math.min(Math.max(elapsedSeconds, 0), 0.08);
+      const wallDt = Number.isFinite(elapsedSeconds)
+        ? Math.min(Math.max(elapsedSeconds, 0), MAX_FRAME_DT_SECONDS)
+        : 0;
       this.lastTimestamp = now;
 
       try {
         const engine = this.requireEngine();
-        engine.tick(dt);
+        // Rust derives the monotonic simulation delta (pause/time-scale aware) from this clamped wall delta.
+        engine.tick(wallDt);
 
         if (now - this.lastTelemetryTime >= 110) {
           this.lastTelemetryTime = now;
@@ -435,6 +445,9 @@ export class GalaxyClient {
   };
 
   private readonly handleVisibilityChange = (): void => {
+    // Reset the wall-clock anchor on both hide/show so returning from a suspended tab never
+    // feeds a huge elapsed gap into the frame loop (and never adds a minimum delta either).
+    this.lastTimestamp = performance.now();
     if (document.visibilityState === "hidden" || document.hidden) {
       this.clearInputState();
     }

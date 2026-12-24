@@ -67,9 +67,14 @@ impl GalaxyEngine {
         self.height = (height as i32).max(2);
     }
 
-    /// Advance orbital physics, camera/cinematic splines, quadtree LOD, and render one frame.
-    pub fn tick(&mut self, dt_seconds: f64) -> Result<(), JsValue> {
-        self.camera.update(dt_seconds, &self.universe);
+    /// Advance world/camera clocks, camera/cinematic splines, quadtree LOD, and render one frame.
+    ///
+    /// `wall_dt_seconds` is the clamped wall-clock frame delta from the TypeScript boundary
+    /// (`[0, 0.08]` s, no minimum). The engine applies the same defensive cap, then derives the
+    /// monotonic world simulation delta (`0` when paused, otherwise `wall_dt * time_scale`) and
+    /// steps the world/camera deterministically in bounded substeps.
+    pub fn tick(&mut self, wall_dt_seconds: f64) -> Result<(), JsValue> {
+        self.camera.step(wall_dt_seconds, &self.universe);
         let frame = self.camera.build_render_frame(self.width, self.height);
         self.renderer
             .render(&self.universe, &frame)
@@ -141,12 +146,19 @@ impl GalaxyEngine {
         self.camera.set_key(bit, down);
     }
 
+    /// Set the world/simulation clock scale (`[0, 200]`); does not affect camera/ornament clocks.
     pub fn set_time_scale(&mut self, scale: f64) {
-        self.camera.time_scale = scale.clamp(0.0, 200.0);
+        self.camera.time_scale = if scale.is_finite() {
+            scale.clamp(0.0, 200.0)
+        } else {
+            0.0
+        };
     }
 
+    /// Pause/resume the world simulation clock only (orbits, rotation, world shaders).
+    /// Camera/director motion and decorative starfield twinkle continue on their own clocks.
     pub fn set_paused(&mut self, paused: bool) {
-        self.camera.paused = paused;
+        self.camera.set_paused(paused);
     }
 
     pub fn set_show_orbits(&mut self, show: bool) {

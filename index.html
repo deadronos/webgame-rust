@@ -126,7 +126,7 @@
               type="button"
               class="tb-btn"
               aria-pressed="false"
-              title="Pause or resume orbital simulation (Space)"
+              title="Pause or resume world simulation (orbits, rotation, and world shaders) (Space)"
             >
               Pause
             </button>
@@ -265,10 +265,22 @@
       <div class="dialog-body">
         <div class="control-group">
           <label for="slider-timescale">
-            <span>Orbital Time Scale</span>
+            <span>World Time Scale</span>
             <output id="out-timescale">1.0×</output>
           </label>
-          <input id="slider-timescale" type="range" min="0" max="50" step="0.5" value="1" />
+          <input
+            id="slider-timescale"
+            type="range"
+            min="0"
+            max="50"
+            step="0.5"
+            value="1"
+            title="Scales world time only: orbits, rotation, clouds, waves, and world shaders"
+          />
+          <p class="control-hint">
+            Pause and time scale affect world time only. Camera/cinematic motion and starfield
+            twinkle continue in real time.
+          </p>
         </div>
 
         <div class="control-group">
@@ -295,7 +307,8 @@
             <span>1 – 7</span><strong>Launch Curated Cinematic Flyover</strong>
           </div>
           <div class="keybind">
-            <span>C / Space / O / H</span><strong>Cinematic · Pause · Orbits · Toggle HUD</strong>
+            <span>C / Space / O / H</span
+            ><strong>Cinematic · Pause World · Orbits · Toggle HUD</strong>
           </div>
         </div>
       </div>

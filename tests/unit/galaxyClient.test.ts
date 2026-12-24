@@ -163,7 +163,7 @@ vi.mock("../../src/wasm-pkg/galaxy_sim.js", () => ({
   GalaxyEngine: fake.FakeGalaxyEngine,
 }));
 
-const { GalaxyClient } = await import("../../src/engine/galaxyClient.ts");
+const { GalaxyClient, MAX_FRAME_DT_SECONDS } = await import("../../src/engine/galaxyClient.ts");
 
 class FakeResizeObserver {
   readonly callback: ResizeObserverCallback;
@@ -343,6 +343,23 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     runNextFrame(240);
     expect(engine.tickDeltas).toEqual([0.016, 0.08, 0.08, 0.04]);
     expect(telemetry).toHaveLength(2);
+  });
+
+  it("clamps wall deltas to [0, MAX_FRAME_DT_SECONDS] with no minimum and resets on tab visibility", async () => {
+    expect(MAX_FRAME_DT_SECONDS).toBe(0.08);
+    const { engine } = await createClient();
+
+    runNextFrame(0);
+    runNextFrame(-16);
+    runNextFrame(-16);
+    expect(engine.tickDeltas).toEqual([0, 0, 0]);
+
+    // Hidden/visible visibility transitions re-anchor the wall clock so a suspended tab cannot
+    // inject a large gap or a synthetic minimum delta.
+    currentTime = 500;
+    document.dispatchEvent(new Event("visibilitychange"));
+    runNextFrame(510);
+    expect(engine.tickDeltas.at(-1)).toBeCloseTo(0.01, 12);
   });
 
   it("delegates strongly-typed operations to the WASM engine", async () => {

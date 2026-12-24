@@ -365,7 +365,7 @@ export class FlightDeckHud {
     this.client.setPaused(this.paused);
     this.btnPause.setAttribute("aria-pressed", String(this.paused));
     this.btnPause.textContent = this.paused ? "Resume" : "Pause";
-    this.announce(this.paused ? "Orbital simulation paused" : "Orbital simulation resumed");
+    this.announce(this.paused ? "World simulation paused" : "World simulation resumed");
   }
 
   private toggleOrbits(): void {

@@ -78,11 +78,12 @@ WebAssembly does **not** have its own `while (true)` loop in the browser—block
 ```ts
 // Inside src/engine/galaxyClient.ts
 const step = (now: number): void => {
-  const dt = Math.min((now - this.lastTimestamp) / 1000, 0.08);
+  const elapsed = (now - this.lastTimestamp) / 1000;
+  const wallDt = Math.min(Math.max(elapsed, 0), MAX_FRAME_DT_SECONDS); // 0.08 s cap, no minimum
   this.lastTimestamp = now;
 
-  // 1. Tell Rust to advance physics, camera, quadtree LOD, and render WebGL2
-  this.engine.tick(dt);
+  // 1. Tell Rust to advance world/camera clocks, quadtree LOD, and render WebGL2
+  this.engine.tick(wallDt);
 
   // 2. Pull HUD telemetry at ~9 Hz (fast enough for human eyes, zero UI overhead)
   if (now - this.lastTelemetryTime >= 110) {
@@ -94,8 +95,8 @@ const step = (now: number): void => {
 };
 ```
 
-Inside `engine.tick(dt)` in Rust:
-1. **`CameraController::update`** advances orbital time, updates the cinematic gimbal or manual WASD/orbit controls, and checks exact `f64` terrain height so the camera never clips into mountains. Camera, renderer, and HUD telemetry all convert scale through the single `scale.rs` model (planet radii → system AU → galaxy light-years), including the documented crossfade handoff between the system and galaxy passes.
+Inside `engine.tick(wallDt)` in Rust:
+1. **`CameraController::step`** advances the world clock by `wallDt × time_scale` (unless paused), keeps separate wall/ornament and cinematic director clocks, integrates the camera in bounded substeps, and checks exact `f64` terrain height so the camera never clips into mountains. World shaders read the wrapped simulation clock, while decorative starfield twinkle reads the ornament clock. Camera, renderer, and HUD telemetry all convert scale through the single `scale.rs` model (planet radii → system AU → galaxy light-years), and the world-space velocity estimator uses rendered system-AU body positions. See the README's *Scale Model* and *Time, Pause & Stepping Semantics* sections for scale/clock ownership, precision wrapping, and stepping policy.
 2. **`PlanetQuadtree::update`** (when close to a planet) splits or merges terrain patches around the camera, building up to 16 new high-detail patches per frame in Rust and uploading their vertices to WebGL2.
 3. **`Renderer::render`** executes 4 WebGL2 passes:
    - **Pass 1:** Atmospheric sky dome / Milky Way backdrop + 110,000 spiral galaxy stars + 820 nebulae.
@@ -118,7 +119,7 @@ High-frequency input events (mouse drags, scroll wheel ticks, key holds, frame t
 // Rust (crates/galaxy-sim/src/lib.rs)
 #[wasm_bindgen]
 impl GalaxyEngine {
-    pub fn tick(&mut self, dt_seconds: f64) -> Result<(), JsValue> { ... }
+    pub fn tick(&mut self, wall_dt_seconds: f64) -> Result<(), JsValue> { ... }
     pub fn pointer_drag(&mut self, dx: f64, dy: f64, right_button: bool) { ... }
     pub fn wheel_zoom(&mut self, delta_y: f64) { ... }
     pub fn set_key_bit(&mut self, bit: u32, down: bool) { ... }

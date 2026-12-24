@@ -7,6 +7,43 @@ use crate::scale::{self, ScaleRegime, ScaleSample};
 use crate::terrain::surface_radius_norm;
 use crate::universe::{GalaxyUniverse, PlanetArchetype, PlanetDef};
 
+/// Hard ceiling for one wall-clock frame delta (seconds), shared with `galaxyClient.ts`.
+/// There is intentionally no minimum delta: a zero/suspended frame advances nothing.
+pub const MAX_FRAME_DT_SECONDS: f64 = 0.08;
+
+/// Largest camera integration substep (seconds). Any accepted frame delta is divided into equal
+/// bounded substeps so camera filters/clearance stay stable when frame rate changes.
+pub const MAX_SUBSTEP_SECONDS: f64 = 1.0 / 120.0;
+
+/// Authored angular-rate grid (rad/s). Every orbit, rotation and world-shader rate is an integer
+/// multiple of this grid so the world clock can wrap without a phase jump.
+pub const SIM_RATE_GRID: f64 = 0.0005;
+
+/// World/simulation clock wrap period (seconds): `2π / 0.0005 ≈ 12566.37 s` (~3.49 h).
+/// Every authored orbital/rotation/world-shader phase completes an integer number of cycles over
+/// this interval, preserving continuity while keeping `sim_time` bounded for `f64` precision.
+pub const SIM_TIME_WRAP_SECONDS: f64 = std::f64::consts::TAU / SIM_RATE_GRID;
+
+/// Decorative starfield/galaxy twinkle wrap period (seconds): `2π / 0.1 ≈ 62.83 s`.
+/// Both shader twinkle rates (`2.4` and `3.1` rad/s) are multiples of `0.1`, so the ornament clock
+/// stays bounded without any visible phase discontinuity.
+pub const VISUAL_TIME_WRAP_SECONDS: f64 = std::f64::consts::TAU / 0.1;
+
+/// Sanitize a wall-clock frame delta: reject non-finite/negative values and apply the single shared
+/// maximum frame delta. No minimum is added, so pauses/tab suspensions never inject motion.
+pub fn sanitize_frame_dt(dt_raw: f64) -> f64 {
+    if !dt_raw.is_finite() || dt_raw <= 0.0 {
+        0.0
+    } else {
+        dt_raw.min(MAX_FRAME_DT_SECONDS)
+    }
+}
+
+/// Wrap a world-clock timestamp into `[0, SIM_TIME_WRAP_SECONDS)`.
+pub fn wrap_sim_time(time: f64) -> f64 {
+    time.rem_euclid(SIM_TIME_WRAP_SECONDS)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CameraMode {
     Manual,
@@ -224,26 +261,29 @@ pub struct CameraController {
     pub show_orbits: bool,
     pub bloom_strength: f32,
 
-    /// Simulation clock controls.
+    /// World/simulation clock in seconds, wrapped to `[0, SIM_TIME_WRAP_SECONDS)`.
+    /// Drives orbital positions, planet rotation, terrain phase/clearance and all world shaders
+    /// (clouds, ocean waves, star plasma/corona, lava, bioluminescence, gas-giant bands).
+    /// `paused` freezes it; `time_scale` scales its rate.
     pub sim_time: f64,
+    /// Monotonic wall/input clock in seconds. Advances with the clamped wall delta only and drives
+    /// frame-to-frame input/manual camera smoothing and warp transitions. Never paused or scaled.
     pub real_time: f64,
+    /// Ornament/visual clock in seconds, wrapped to `[0, VISUAL_TIME_WRAP_SECONDS)`. Drives only
+    /// decorative starfield/galaxy twinkle shaders; always advances with wall time.
+    pub visual_time: f64,
     pub time_scale: f64,
     pub paused: bool,
 
     /// Active warp or cinematic state.
     warp: Option<WarpState>,
     pub cinematic_scene: CinematicScene,
-    cinematic_time: f64,
+    /// Director clock in seconds for the active cinematic scene. Advances with wall time,
+    /// independent of pause and time scale; camera pose is sampled deterministically from it.
+    pub cinematic_time: f64,
     cinematic_caption: String,
     camera_speed_km_s: f64,
     last_speed_sample: Option<SpeedSample>,
-
-    /// Stabilized cinema gimbal filter for buttery, wobble-free surface flyovers.
-    gimbal_active: bool,
-    gimbal_planet: (usize, usize),
-    gimbal_radius: f64,
-    gimbal_forward: DVec3,
-    gimbal_up: DVec3,
 }
 
 impl CameraController {
@@ -271,6 +311,7 @@ impl CameraController {
             bloom_strength: 0.42,
             sim_time: 12.0,
             real_time: 0.0,
+            visual_time: 0.0,
             time_scale: 1.0,
             paused: false,
             warp: None,
@@ -279,11 +320,6 @@ impl CameraController {
             cinematic_caption: "Sweeping across the 4-arm Spiral Galaxy".to_string(),
             camera_speed_km_s: 0.0,
             last_speed_sample: None,
-            gimbal_active: false,
-            gimbal_planet: (0, 1),
-            gimbal_radius: 1.01,
-            gimbal_forward: DVec3::NEG_Z,
-            gimbal_up: DVec3::Y,
         };
         ctrl.start_cinematic(CinematicScene::GrandOdyssey);
         ctrl
@@ -295,7 +331,6 @@ impl CameraController {
         self.reset_velocity_estimator();
         self.cinematic_scene = scene;
         self.cinematic_time = 0.0;
-        self.gimbal_active = false;
         self.cinematic_caption = scene.label().to_string();
 
         match scene {
@@ -485,20 +520,56 @@ impl CameraController {
         }
     }
 
-    pub fn update(&mut self, dt_raw: f64, universe: &GalaxyUniverse) {
-        let dt = dt_raw.clamp(0.0001, 0.1);
-        self.real_time += dt;
-        if !self.paused {
-            self.sim_time += dt * self.time_scale;
+    /// Pause/resume world time while clearing any stale velocity sample immediately.
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused != paused {
+            self.paused = paused;
+            self.reset_velocity_estimator();
+        }
+    }
+
+    /// Deterministic stepping entrypoint used by the engine, tests and replays.
+    ///
+    /// Takes a wall-clock frame delta in seconds, sanitizes it with the shared `[0, 0.08]` policy
+    /// (no minimum delta), advances the wall/ornament clocks, and integrates the camera/world in
+    /// bounded substeps. Given the same input sequence and control state the result is reproducible.
+    pub fn step(&mut self, wall_dt_raw: f64, universe: &GalaxyUniverse) {
+        let wall_dt = sanitize_frame_dt(wall_dt_raw);
+        if wall_dt <= 0.0 {
+            if self.paused {
+                self.reset_velocity_estimator();
+            }
+            return;
         }
 
-        match self.mode {
-            CameraMode::Manual => self.update_manual(dt, universe),
-            CameraMode::Warp => self.update_warp(dt, universe),
-            CameraMode::Cinematic => self.update_cinematic(dt, universe),
+        self.real_time += wall_dt;
+        self.visual_time = self.real_time.rem_euclid(VISUAL_TIME_WRAP_SECONDS);
+
+        let scale = if self.time_scale.is_finite() {
+            self.time_scale.clamp(0.0, 200.0)
+        } else {
+            0.0
+        };
+        let substeps = ((wall_dt / MAX_SUBSTEP_SECONDS).ceil() as usize).max(1);
+        let sub_dt = wall_dt / substeps as f64;
+
+        for _ in 0..substeps {
+            if !self.paused {
+                let sim_dt = sub_dt * scale;
+                if sim_dt.is_finite() {
+                    self.sim_time = wrap_sim_time(self.sim_time + sim_dt);
+                }
+            }
+            match self.mode {
+                CameraMode::Manual => self.update_manual(sub_dt, universe),
+                CameraMode::Warp => self.update_warp(sub_dt, universe),
+                CameraMode::Cinematic => self.update_cinematic(sub_dt, universe),
+            }
         }
 
-        self.update_velocity_telemetry(dt, universe);
+        // Sample true world-space displacement once per wall-clock frame (not per camera substep)
+        // so smoothing and cross-reference resets match the wall delta exactly.
+        self.update_velocity_telemetry(wall_dt, universe);
     }
 
     fn reset_velocity_estimator(&mut self) {
@@ -678,31 +749,44 @@ impl CameraController {
     }
 
     fn update_cinematic(&mut self, dt: f64, universe: &GalaxyUniverse) {
-        self.cinematic_time += dt;
+        self.sample_cinematic_at(self.cinematic_time + dt, universe);
+    }
+
+    /// Deterministically sample the active cinematic scene at director time `time` (seconds).
+    ///
+    /// The pose is a pure function of `(scene, time, world sim_time)` — no frame-history state or
+    /// delta-dependent filters — so different frame rates/substep divisions produce the same pose
+    /// for the same elapsed director time. Useful for deterministic tests and replay verification.
+    pub fn sample_cinematic_at(&mut self, time: f64, universe: &GalaxyUniverse) {
+        self.cinematic_time = time;
+        self.sample_cinematic_pose(universe);
+    }
+
+    fn sample_cinematic_pose(&mut self, universe: &GalaxyUniverse) {
         let t = self.cinematic_time;
 
         match self.cinematic_scene {
-            CinematicScene::GrandOdyssey => self.eval_grand_odyssey(t, dt, universe),
+            CinematicScene::GrandOdyssey => self.eval_grand_odyssey(t, universe),
             CinematicScene::AureliaCanyon => {
                 self.system_index = 0;
                 self.planet_index = 1;
                 self.cinematic_caption =
                     "Aurelia Prime · Skimming sunlit Alpine ridges & coastal fjords".into();
-                self.eval_surface_flyover(universe, t, dt, 0.0052, 0.16, 0.016, 0.032, -0.15);
+                self.eval_surface_flyover(universe, t, 0.0052, 0.16, 0.016, 0.032, -0.15);
             }
             CinematicScene::BorealisRings => {
                 self.system_index = 0;
                 self.planet_index = 3;
                 self.cinematic_caption =
                     "Borealis IX · Gliding over sapphire ice ridges beneath planetary rings".into();
-                self.eval_ringed_surface_flyover(universe, t, dt);
+                self.eval_ringed_surface_flyover(universe, t);
             }
             CinematicScene::PyrosMagma => {
                 self.system_index = 0;
                 self.planet_index = 0;
                 self.cinematic_caption =
                     "Pyros IV · Banking through volcanic ash over glowing magma fissures".into();
-                self.eval_surface_flyover(universe, t, dt, 0.0055, 0.06, 0.017, 0.035, -0.17);
+                self.eval_surface_flyover(universe, t, 0.0055, 0.06, 0.017, 0.035, -0.17);
             }
             CinematicScene::TitanisMoonrise => {
                 self.system_index = 0;
@@ -710,7 +794,7 @@ impl CameraController {
                 self.cinematic_caption =
                     "Titanis · Cratered horizon skim with giant ringed Hyperion towering overhead"
                         .into();
-                self.eval_moonrise_flyover(universe, t, dt);
+                self.eval_moonrise_flyover(universe, t);
             }
             CinematicScene::VesperaBiolum => {
                 self.system_index = 1;
@@ -718,12 +802,11 @@ impl CameraController {
                 self.cinematic_caption =
                     "Vespera II · Crossing the violet dusk terminator into glowing bio-valleys"
                         .into();
-                self.eval_surface_flyover(universe, t, dt, 0.0054, -0.05, 0.016, 0.030, -0.15);
+                self.eval_surface_flyover(universe, t, 0.0054, -0.05, 0.016, 0.030, -0.15);
             }
             CinematicScene::GalaxyPanorama => {
                 self.system_index = 0;
                 self.planet_index = 1;
-                self.gimbal_active = false;
                 self.cinematic_caption =
                     "Barred Spiral Galaxy · 110,000 stars & ionized H-II star-forming arms".into();
                 let alt = scale::GALAXY_PANORAMA_BASE_ALT_RADII
@@ -742,13 +825,12 @@ impl CameraController {
     /// 20–28s: Atmospheric entry & cloud deck plunge -> 28–52s: Aurelia sunset canyon flyover ->
     /// 52–72s: Borealis IX ring-shadow skim -> 72–90s: Pyros IV magma run ->
     /// 90–108s: Titanis moonrise under Hyperion -> 108–126s: Vespera II bioluminescent dusk -> loop!
-    fn eval_grand_odyssey(&mut self, t_total: f64, dt: f64, universe: &GalaxyUniverse) {
+    fn eval_grand_odyssey(&mut self, t_total: f64, universe: &GalaxyUniverse) {
         let cycle = t_total % 126.0;
 
         if cycle < 9.0 {
             self.system_index = 0;
             self.planet_index = 1;
-            self.gimbal_active = false;
             let u = cycle / 9.0;
             self.cinematic_caption =
                 "Grand Odyssey · Sweeping 95,000 light-years above the Spiral Galaxy".into();
@@ -762,7 +844,6 @@ impl CameraController {
         } else if cycle < 20.0 {
             self.system_index = 0;
             self.planet_index = 1;
-            self.gimbal_active = false;
             let u = smoothstep(0.0, 1.0, (cycle - 9.0) / 11.0);
             if u < 0.52 {
                 self.cinematic_caption =
@@ -793,81 +874,46 @@ impl CameraController {
             let fly_alt =
                 (scale::GRAND_ODYSSEY_ORBIT_ALT_RADII.ln() * (1.0 - u) + 0.0052_f64.ln() * u).exp();
             let look_horizon = smoothstep(0.25, 0.95, u);
-            self.eval_surface_descent_blend(
-                universe,
-                cycle - 20.0,
-                dt,
-                fly_alt,
-                look_horizon,
-                0.16,
-            );
+            self.eval_surface_descent_blend(universe, cycle - 20.0, fly_alt, look_horizon, 0.16);
         } else if cycle < 52.0 {
             self.system_index = 0;
             self.planet_index = 1;
             self.cinematic_caption =
                 "Aurelia Prime · Low-altitude sunset ridge & archipelago flyover".into();
-            self.eval_surface_flyover(
-                universe,
-                cycle - 20.0,
-                dt,
-                0.0052,
-                0.16,
-                0.016,
-                0.032,
-                -0.15,
-            );
+            self.eval_surface_flyover(universe, cycle - 20.0, 0.0052, 0.16, 0.016, 0.032, -0.15);
         } else if cycle < 72.0 {
             self.system_index = 0;
             self.planet_index = 3;
             self.cinematic_caption =
                 "Borealis IX · Skimming fractured sapphire glaciers under icy rings".into();
-            self.eval_ringed_surface_flyover(universe, cycle - 52.0, dt);
+            self.eval_ringed_surface_flyover(universe, cycle - 52.0);
         } else if cycle < 90.0 {
             self.system_index = 0;
             self.planet_index = 0;
             self.cinematic_caption =
                 "Pyros IV · Banking across glowing molten lava calderas & obsidian peaks".into();
-            self.eval_surface_flyover(
-                universe,
-                cycle - 72.0,
-                dt,
-                0.0055,
-                0.06,
-                0.017,
-                0.035,
-                -0.17,
-            );
+            self.eval_surface_flyover(universe, cycle - 72.0, 0.0055, 0.06, 0.017, 0.035, -0.17);
         } else if cycle < 108.0 {
             self.system_index = 0;
             self.planet_index = 5;
             self.cinematic_caption =
                 "Titanis · Horizon moonrise with giant ringed Hyperion filling the sky".into();
-            self.eval_moonrise_flyover(universe, cycle - 90.0, dt);
+            self.eval_moonrise_flyover(universe, cycle - 90.0);
         } else {
             self.system_index = 1;
             self.planet_index = 0;
             self.cinematic_caption =
                 "Cygnus Vela / Vespera II · Twilight glide over bioluminescent alien canyons"
                     .into();
-            self.eval_surface_flyover(
-                universe,
-                cycle - 108.0,
-                dt,
-                0.0054,
-                -0.05,
-                0.016,
-                0.030,
-                -0.15,
-            );
+            self.eval_surface_flyover(universe, cycle - 108.0, 0.0054, -0.05, 0.016, 0.030, -0.15);
         }
     }
 
-    /// Stabilized IMAX-style cinema gimbal filter: smooths altitude over a wide ridge corridor
-    /// (climbing smoothly for peaks, descending very gently over valleys) and eliminates high-frequency pitch wobble.
+    /// Stateless stabilized cinema pose: uses the smooth analytic corridor envelope directly
+    /// (no frame-history filter), keeping cinematic evaluation reproducible at any frame rate.
     #[allow(clippy::too_many_arguments)]
-    fn apply_stabilized_gimbal(
+    fn apply_cinematic_pose(
         &mut self,
-        dt: f64,
         dir_now: DVec3,
         raw_ground_r: f64,
         desired_r: f64,
@@ -875,45 +921,27 @@ impl CameraController {
         desired_up: DVec3,
         min_floor_clearance: f64,
     ) {
-        let key = (self.system_index, self.planet_index);
-        if !self.gimbal_active || self.gimbal_planet != key {
-            self.gimbal_active = true;
-            self.gimbal_planet = key;
-            self.gimbal_radius = desired_r.max(raw_ground_r + min_floor_clearance);
-            self.gimbal_forward = desired_forward.normalize();
-            self.gimbal_up = desired_up.normalize();
-        } else {
-            // Asymmetric altitude damping: climb smoothly for ridges, float gently over valleys
-            let alt_rate = if desired_r > self.gimbal_radius {
-                2.0
-            } else {
-                0.45
-            };
-            let alpha_r = 1.0 - (-alt_rate * dt).exp();
-            self.gimbal_radius += (desired_r - self.gimbal_radius) * alpha_r;
-            // Never clip into terrain beneath us
-            self.gimbal_radius = self.gimbal_radius.max(raw_ground_r + min_floor_clearance);
-
-            // Smooth camera gimbal orientation (zero terrain-frequency jitter!)
-            let alpha_rot = 1.0 - (-2.8 * dt).exp();
-            self.gimbal_forward = (self.gimbal_forward
-                + (desired_forward - self.gimbal_forward) * alpha_rot)
-                .normalize_or_zero();
-            self.gimbal_up =
-                (self.gimbal_up + (desired_up - self.gimbal_up) * alpha_rot).normalize_or_zero();
+        let radius = desired_r.max(raw_ground_r + min_floor_clearance);
+        let mut forward = desired_forward.normalize_or_zero();
+        if forward.length_squared() < 0.5 {
+            forward = dir_now;
         }
+        let mut right = forward.cross(desired_up).normalize_or_zero();
+        if right.length_squared() < 0.5 {
+            let fallback_up = if dir_now.y.abs() > 0.9 {
+                DVec3::X
+            } else {
+                DVec3::Y
+            };
+            right = forward.cross(fallback_up).normalize_or_zero();
+        }
+        let up = right.cross(forward).normalize_or_zero();
 
-        let right = self
-            .gimbal_forward
-            .cross(self.gimbal_up)
-            .normalize_or_zero();
-        let up = right.cross(self.gimbal_forward).normalize_or_zero();
-
-        self.cam_rel_planet = dir_now * self.gimbal_radius;
-        self.cam_forward = self.gimbal_forward;
+        self.cam_rel_planet = dir_now * radius;
+        self.cam_forward = forward;
         self.cam_up = up;
-        self.cam_right = right;
-        self.alt_radii = scale::clamp_alt_radii(self.gimbal_radius - 1.0);
+        self.cam_right = forward.cross(up).normalize_or_zero();
+        self.alt_radii = scale::clamp_alt_radii(radius - 1.0);
     }
 
     /// Stabilized, horizon-locked cinematic flyover tracking along the golden terminator!
@@ -922,7 +950,6 @@ impl CameraController {
         &mut self,
         universe: &GalaxyUniverse,
         t: f64,
-        dt: f64,
         clearance: f64,
         sun_bias: f64,
         angular_speed: f64,
@@ -974,8 +1001,7 @@ impl CameraController {
         let bank = (t * 0.14).cos() * bank_amp;
         let desired_up = (up_base * bank.cos() + right_base * bank.sin()).normalize();
 
-        self.apply_stabilized_gimbal(
-            dt,
+        self.apply_cinematic_pose(
             dir_now,
             r_now,
             desired_r,
@@ -990,7 +1016,6 @@ impl CameraController {
         &mut self,
         universe: &GalaxyUniverse,
         t: f64,
-        dt: f64,
         alt_above_terrain: f64,
         horizon_blend: f64,
         sun_bias: f64,
@@ -1034,8 +1059,7 @@ impl CameraController {
         let right = desired_forward.cross(up_hint).normalize_or_zero();
         let desired_up = right.cross(desired_forward).normalize_or_zero();
 
-        self.apply_stabilized_gimbal(
-            dt,
+        self.apply_cinematic_pose(
             dir_now,
             r_now,
             r_now + alt_above_terrain,
@@ -1047,7 +1071,7 @@ impl CameraController {
 
     /// Dedicated flyover for ringed worlds (like Borealis IX): flies smoothly at mid-latitude gazing toward
     /// the equatorial plane so the colossal sunlit ice rings arch right across the sky above the glaciers!
-    fn eval_ringed_surface_flyover(&mut self, universe: &GalaxyUniverse, t: f64, dt: f64) {
+    fn eval_ringed_surface_flyover(&mut self, universe: &GalaxyUniverse, t: f64) {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
         let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
@@ -1089,8 +1113,7 @@ impl CameraController {
         let bank = (t * 0.12).cos() * 0.028;
         let desired_up = (up_base * bank.cos() + right_base * bank.sin()).normalize();
 
-        self.apply_stabilized_gimbal(
-            dt,
+        self.apply_cinematic_pose(
             dir_now,
             r_now,
             desired_r,
@@ -1101,7 +1124,7 @@ impl CameraController {
     }
 
     /// Special scene on moon Titanis: skims cratered horizon while keeping giant ringed Hyperion framed in the sky!
-    fn eval_moonrise_flyover(&mut self, universe: &GalaxyUniverse, t: f64, dt: f64) {
+    fn eval_moonrise_flyover(&mut self, universe: &GalaxyUniverse, t: f64) {
         let sys = &universe.systems[self.system_index];
         let moon = &sys.planets[self.planet_index];
         // Use the renderer's visual-orbit frame so moonrise framing matches the drawn system.
@@ -1131,8 +1154,7 @@ impl CameraController {
         let right = desired_forward.cross(limb_dir).normalize();
         let desired_up = right.cross(desired_forward).normalize();
 
-        self.apply_stabilized_gimbal(
-            dt,
+        self.apply_cinematic_pose(
             limb_dir,
             r_ground,
             desired_r,
@@ -1177,7 +1199,7 @@ impl CameraController {
             width,
             height,
             sim_time: self.sim_time,
-            real_time: self.real_time,
+            visual_time: self.visual_time,
             system_index: self.system_index,
             planet_index: self.planet_index,
             cam_rel_planet_radii: self.cam_rel_planet,
@@ -1346,6 +1368,7 @@ mod tests {
         c.planet_index = planet_index;
         c.sim_time = 0.0;
         c.real_time = 0.0;
+        c.visual_time = 0.0;
         set_altitude(&mut c, alt_radii);
         c
     }
@@ -1437,7 +1460,7 @@ mod tests {
             assert_eq!(c.cinematic_caption, scene.label());
             assert!(c.cinematic_time.abs() < 1e-12);
             assert!(c.warp.is_none());
-            assert!(!c.gimbal_active);
+            assert!(c.visual_time.abs() < 1e-12);
         }
     }
 
@@ -1606,19 +1629,19 @@ mod tests {
         let dt = 0.05_f64;
 
         c.set_key(1, true); // W
-        c.update(dt, universe);
+        c.step(dt, universe);
         let expected_w = 10.0 * (-1.35 * dt).exp();
         assert!((c.target_alt_radii - expected_w).abs() < 1e-9);
         c.set_key(1, false);
 
         let mut c = manual_camera(0, 1, 10.0);
         c.set_key(2, true); // S
-        c.update(dt, universe);
+        c.step(dt, universe);
         assert!((c.target_alt_radii - 10.0 * (1.35 * dt).exp()).abs() < 1e-9);
 
         let mut c = manual_camera(0, 1, 10.0);
         c.set_key(1 | 64, true); // W + Shift
-        c.update(dt, universe);
+        c.step(dt, universe);
         let boosted = 10.0 * (-1.35 * 2.8 * dt).exp();
         assert!(c.target_alt_radii < boosted * 1.001);
         assert!((c.target_alt_radii - boosted).abs() < 1e-9);
@@ -1626,7 +1649,7 @@ mod tests {
         let mut c = manual_camera(0, 1, 10.0);
         let yaw0 = c.target_yaw;
         c.set_key(8, true); // D
-        c.update(dt, universe);
+        c.step(dt, universe);
         assert!(c.target_yaw > yaw0);
         let angular_step = (10.0_f64 * 0.55).clamp(0.008, 1.35) * dt;
         assert!((c.target_yaw - (yaw0 + angular_step)).abs() < 1e-9);
@@ -1634,20 +1657,20 @@ mod tests {
         let mut c = manual_camera(0, 1, 10.0);
         let yaw0 = c.target_yaw;
         c.set_key(4, true); // A
-        c.update(dt, universe);
+        c.step(dt, universe);
         assert!((c.target_yaw - (yaw0 - angular_step)).abs() < 1e-9);
 
         let mut c = manual_camera(0, 1, 10.0);
         let pitch0 = c.target_pitch;
         c.set_key(32, true); // E
-        c.update(dt, universe);
+        c.step(dt, universe);
         assert!(c.target_pitch > pitch0);
         assert!((c.target_pitch - (pitch0 + angular_step * 0.7)).abs() < 1e-9);
 
         let mut c = manual_camera(0, 1, 10.0);
         let pitch0 = c.target_pitch;
         c.set_key(16, true); // Q
-        c.update(dt, universe);
+        c.step(dt, universe);
         assert!((c.target_pitch - (pitch0 - angular_step * 0.7)).abs() < 1e-9);
     }
 
@@ -1666,7 +1689,7 @@ mod tests {
 
         let mut previous_alt = c.alt_radii;
         for _ in 0..60 {
-            c.update(0.05, universe);
+            c.step(0.05, universe);
             assert!(c.cam_rel_planet.is_finite());
             assert_camera_basis(&c);
             let radius = c.cam_rel_planet.length();
@@ -1720,8 +1743,8 @@ mod tests {
         assert!((warp.peak_alt - scale::SYSTEM_WARP_PEAK_ALT_RADII).abs() < 1e-9);
 
         let mut saw_switch_at_midpoint = false;
-        for _ in 0..40 {
-            c.update(0.1, universe);
+        for _ in 0..80 {
+            c.step(0.05, universe);
             assert_camera_basis(&c);
             assert!(c.cam_rel_planet.is_finite());
             let switched = c.system_index == 4;
@@ -1735,8 +1758,8 @@ mod tests {
         assert_eq!(c.mode, CameraMode::Warp);
         assert_eq!(c.system_index, 4);
 
-        for _ in 0..40 {
-            c.update(0.1, universe);
+        for _ in 0..80 {
+            c.step(0.05, universe);
             assert_camera_basis(&c);
         }
         assert_eq!(c.mode, CameraMode::Manual);
@@ -1771,7 +1794,7 @@ mod tests {
             let mut c = CameraController::new();
             c.start_cinematic(scene);
             for _ in 0..24 {
-                c.update(0.05, universe);
+                c.step(0.05, universe);
                 assert!(c.cam_rel_planet.is_finite());
                 assert_camera_basis(&c);
                 assert_eq!(c.mode, CameraMode::Cinematic);
@@ -1808,7 +1831,7 @@ mod tests {
         let mut c = CameraController::new();
         c.start_cinematic(CinematicScene::TitanisMoonrise);
         for step in 0..40 {
-            c.update(0.05, universe);
+            c.step(0.05, universe);
             let physical_positions = system.body_positions_au(c.sim_time);
             let physical_separation = (physical_positions[5] - physical_positions[4]).length();
             assert!(
@@ -1860,8 +1883,7 @@ mod tests {
             (125.5, 1, 0, "Vespera II"),
         ];
         for (time, system_index, planet_index, caption_fragment) in chapters {
-            c.cinematic_time = time;
-            c.update_cinematic(0.0001, universe);
+            c.sample_cinematic_at(time, universe);
             assert_eq!(c.system_index, system_index, "at t={time}");
             assert_eq!(c.planet_index, planet_index, "at t={time}");
             assert!(
@@ -2009,7 +2031,7 @@ mod tests {
             c.zoom_to_preset(level, universe);
             assert_eq!(c.mode, CameraMode::Warp);
             for _ in 0..60 {
-                c.update(0.1, universe);
+                c.step(0.1, universe);
             }
             assert_eq!(c.mode, CameraMode::Manual);
             let t = c.telemetry(universe, 0, 0);
@@ -2227,9 +2249,9 @@ mod tests {
         let mut c = manual_camera(0, 1, 25.0);
         c.time_scale = 0.0;
         c.target_yaw = c.yaw + 0.4;
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         assert_eq!(c.camera_speed_km_s, 0.0, "first sample primes estimator");
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         assert!(c.camera_speed_km_s > 0.0);
 
         // Switching the focused body (warp midpoint / cinematic cut) discards cross-reference displacement.
@@ -2238,13 +2260,13 @@ mod tests {
         c.target_alt_radii = 25.0;
         c.cam_rel_planet = spherical_dir(0.35, 0.2) * 26.0;
         c.apply_spherical_pose(spherical_dir(0.35, 0.2), 26.0, 0.0, 0.0);
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         assert_eq!(
             c.camera_speed_km_s, 0.0,
             "reference switch must reset the estimator instead of spiking"
         );
         assert_eq!(c.telemetry(universe, 0, 0).speed_display, "0.0 km/s");
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         assert!(c.camera_speed_km_s.is_finite());
     }
 
@@ -2253,10 +2275,10 @@ mod tests {
         let universe = test_universe();
         let mut c = manual_camera(0, 1, 2.0);
         c.time_scale = 1.0;
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         let pos_a = c.camera_world_position_au(universe);
         let dt = 0.05;
-        c.update(dt, universe);
+        c.step(dt, universe);
         let pos_b = c.camera_world_position_au(universe);
         let instant_km_s = au_per_second_to_km_s((pos_b - pos_a).length() / dt);
         let alpha = 1.0 - (-VELOCITY_SMOOTHING_RATE * dt).exp();
@@ -2279,7 +2301,7 @@ mod tests {
         let mut switched_speed = None;
         for _ in 0..120 {
             let before = (c.system_index, c.planet_index);
-            c.update(0.05, universe);
+            c.step(0.05, universe);
             let after = (c.system_index, c.planet_index);
             assert!(c.camera_speed_km_s.is_finite());
             if after != before {
@@ -2299,22 +2321,23 @@ mod tests {
         let mut c = manual_camera(0, 1, 25.0);
         c.time_scale = 1.0;
         c.target_yaw = c.yaw + 0.5;
-        c.update(0.05, universe);
-        c.update(0.05, universe);
+        c.step(0.05, universe);
+        c.step(0.05, universe);
         assert!(c.camera_speed_km_s > 0.0);
 
-        c.paused = true;
+        c.set_paused(true);
+        assert_eq!(c.camera_speed_km_s, 0.0, "pausing clears speed immediately");
         for _ in 0..3 {
-            c.update(0.05, universe);
+            c.step(0.05, universe);
             assert_eq!(c.camera_speed_km_s, 0.0);
             assert_eq!(c.telemetry(universe, 0, 0).speed_display, "0.0 km/s");
         }
 
         // Resume: discard the paused gap, then resume measuring real displacement.
-        c.paused = false;
-        c.update(0.05, universe);
+        c.set_paused(false);
+        c.step(0.05, universe);
         assert_eq!(c.camera_speed_km_s, 0.0);
-        c.update(0.05, universe);
+        c.step(0.05, universe);
         assert!(c.camera_speed_km_s > 0.0);
         assert!(c.camera_speed_km_s.is_finite());
     }
@@ -2330,7 +2353,7 @@ mod tests {
         assert_eq!(frame.system_index, 0);
         assert_eq!(frame.planet_index, 1);
         assert!((frame.sim_time - c.sim_time).abs() < 1e-12);
-        assert!((frame.real_time - c.real_time).abs() < 1e-12);
+        assert!((frame.visual_time - c.visual_time).abs() < 1e-12);
         assert_eq!(frame.cam_rel_planet_radii, c.cam_rel_planet);
         assert_eq!(frame.cam_forward, c.cam_forward);
         assert_eq!(frame.cam_up, c.cam_up);
@@ -2339,5 +2362,213 @@ mod tests {
         assert!(!frame.show_orbits);
         assert!((frame.bloom_strength - 0.75).abs() < 1e-6);
         assert!(scale::planet_visual_radius_au(85_000.0) > 0.0);
+    }
+
+    #[test]
+    fn pause_freezes_world_clock_only() {
+        let universe = test_universe();
+        let mut c = CameraController::new();
+        let sim0 = c.sim_time;
+        let pose0 = c.cam_rel_planet;
+        c.paused = true;
+
+        c.step(0.05, universe);
+        assert!(
+            (c.sim_time - sim0).abs() < 1e-12,
+            "paused world time must not advance"
+        );
+        assert!((c.real_time - 0.05).abs() < 1e-12);
+        assert!((c.visual_time - 0.05).abs() < 1e-12);
+        assert!((c.cinematic_time - 0.05).abs() < 1e-9);
+        assert!(
+            (c.cam_rel_planet - pose0).length() > 1e-6,
+            "cinematic director should continue while world time is paused"
+        );
+        assert_eq!(c.camera_speed_km_s, 0.0, "paused world velocity is zero");
+
+        let frame = c.build_render_frame(640, 360);
+        assert!(
+            (frame.sim_time - sim0).abs() < 1e-12,
+            "world shaders freeze on pause"
+        );
+        assert!(
+            (frame.visual_time - 0.05).abs() < 1e-12,
+            "ornament clock keeps running"
+        );
+
+        c.paused = false;
+        c.step(0.05, universe);
+        assert!((c.sim_time - (sim0 + 0.05)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn time_scale_scales_only_world_clock() {
+        let universe = test_universe();
+        let mut c = CameraController::new();
+        let sim0 = c.sim_time;
+        c.time_scale = 10.0;
+
+        c.step(0.04, universe);
+        assert!((c.sim_time - wrap_sim_time(sim0 + 0.4)).abs() < 1e-9);
+        assert!((c.real_time - 0.04).abs() < 1e-12);
+        assert!((c.visual_time - 0.04).abs() < 1e-12);
+        assert!((c.cinematic_time - 0.04).abs() < 1e-9);
+
+        let sim_after = c.sim_time;
+        c.time_scale = 0.0;
+        c.step(0.04, universe);
+        assert!(
+            (c.sim_time - sim_after).abs() < 1e-12,
+            "zero scale freezes world time"
+        );
+        assert!((c.real_time - 0.08).abs() < 1e-12);
+        assert!((c.visual_time - 0.08).abs() < 1e-12);
+        assert!((c.cinematic_time - 0.08).abs() < 1e-9);
+    }
+
+    #[test]
+    fn large_frame_gaps_are_clamped_and_zero_dt_has_no_minimum_step() {
+        let universe = test_universe();
+        assert_eq!(sanitize_frame_dt(0.0), 0.0);
+        assert_eq!(sanitize_frame_dt(-1.0), 0.0);
+        assert_eq!(sanitize_frame_dt(f64::NAN), 0.0);
+        assert_eq!(sanitize_frame_dt(f64::INFINITY), 0.0);
+        assert_eq!(sanitize_frame_dt(10.0), MAX_FRAME_DT_SECONDS);
+        assert_eq!(sanitize_frame_dt(0.01), 0.01);
+
+        let mut zero = manual_camera(0, 1, 10.0);
+        zero.set_key(1, true);
+        let target0 = zero.target_alt_radii;
+        zero.step(0.0, universe);
+        zero.step(-2.0, universe);
+        zero.step(f64::NAN, universe);
+        zero.step(f64::INFINITY, universe);
+        assert_eq!(zero.sim_time, 0.0);
+        assert_eq!(zero.real_time, 0.0);
+        assert_eq!(zero.visual_time, 0.0);
+        assert_eq!(zero.target_alt_radii, target0, "no synthetic minimum delta");
+
+        zero.camera_speed_km_s = 123.0;
+        zero.paused = true;
+        zero.step(0.0, universe);
+        assert_eq!(
+            zero.camera_speed_km_s, 0.0,
+            "zero-dt pause clears stale speed"
+        );
+
+        let mut gap = manual_camera(0, 1, 10.0);
+        gap.set_key(1, true);
+        gap.step(10.0, universe);
+        let mut bounded = manual_camera(0, 1, 10.0);
+        bounded.set_key(1, true);
+        bounded.step(MAX_FRAME_DT_SECONDS, universe);
+
+        assert!((gap.real_time - MAX_FRAME_DT_SECONDS).abs() < 1e-12);
+        assert!((gap.sim_time - MAX_FRAME_DT_SECONDS).abs() < 1e-12);
+        assert!((gap.visual_time - MAX_FRAME_DT_SECONDS).abs() < 1e-12);
+        assert!((gap.target_alt_radii - bounded.target_alt_radii).abs() < 1e-12);
+        assert!((gap.sim_time - bounded.sim_time).abs() < 1e-12);
+    }
+
+    #[test]
+    fn deterministic_stepping_and_cinematic_sampler_are_frame_rate_independent() {
+        let universe = test_universe();
+        let mut coarse = CameraController::new();
+        let mut fine = CameraController::new();
+
+        for _ in 0..20 {
+            fine.step(0.01, universe);
+        }
+        for _ in 0..10 {
+            coarse.step(0.02, universe);
+        }
+
+        assert!((coarse.sim_time - fine.sim_time).abs() < 1e-9);
+        assert!((coarse.real_time - fine.real_time).abs() < 1e-12);
+        assert!((coarse.visual_time - fine.visual_time).abs() < 1e-12);
+        assert!((coarse.cinematic_time - fine.cinematic_time).abs() < 1e-9);
+        assert!((coarse.cam_rel_planet - fine.cam_rel_planet).length() < 1e-7);
+        assert!((coarse.cam_forward - fine.cam_forward).length() < 1e-7);
+        assert!((coarse.alt_radii - fine.alt_radii).abs() < 1e-7);
+
+        let mut sampled = CameraController::new();
+        sampled.sim_time = fine.sim_time;
+        sampled.sample_cinematic_at(fine.cinematic_time, universe);
+        assert!((sampled.cam_rel_planet - fine.cam_rel_planet).length() < 1e-9);
+        assert!((sampled.cam_forward - fine.cam_forward).length() < 1e-9);
+    }
+
+    #[test]
+    fn world_time_wraps_preserving_orbit_rotation_and_bounds() {
+        let universe = test_universe();
+        let mut c = manual_camera(0, 1, 10.0);
+        let start = SIM_TIME_WRAP_SECONDS - 0.05;
+        c.sim_time = start;
+        c.time_scale = 2.0;
+        c.step(0.05, universe);
+        assert!(c.sim_time >= 0.0 && c.sim_time < SIM_TIME_WRAP_SECONDS);
+        assert!((c.sim_time - wrap_sim_time(start + 0.1)).abs() < 1e-9);
+
+        let system = &universe.systems[0];
+        let expected = system.body_position_au(1, start + 0.1);
+        let actual = system.body_position_au(1, c.sim_time);
+        assert!((expected - actual).length() < 1e-9);
+        let expected_visual = scale::visual_body_position_au(system, 1, start + 0.1);
+        let actual_visual = scale::visual_body_position_au(system, 1, c.sim_time);
+        assert!((expected_visual - actual_visual).length() < 1e-9);
+
+        c.time_scale = 200.0;
+        for _ in 0..100 {
+            c.step(MAX_FRAME_DT_SECONDS, universe);
+        }
+        assert!(c.sim_time.is_finite());
+        assert!((0.0..SIM_TIME_WRAP_SECONDS).contains(&c.sim_time));
+    }
+
+    #[test]
+    fn visual_clock_wraps_without_twinkle_phase_jump() {
+        let universe = test_universe();
+        let eps = 1e-6;
+        let t0 = VISUAL_TIME_WRAP_SECONDS - eps;
+        let t1 = eps;
+        for rate in [2.4_f64, 3.1_f64] {
+            assert!(((t1 * rate).sin() - (t0 * rate).sin()).abs() < 1e-5);
+        }
+
+        let mut c = manual_camera(0, 1, 10.0);
+        c.real_time = VISUAL_TIME_WRAP_SECONDS - 0.01;
+        c.visual_time = c.real_time;
+        c.step(0.02, universe);
+        assert!((0.0..VISUAL_TIME_WRAP_SECONDS).contains(&c.visual_time));
+        assert!((c.visual_time - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn velocity_remains_continuous_across_wrap_and_pause_zero_dt() {
+        let universe = test_universe();
+        let mut baseline = manual_camera(0, 1, 2.0);
+        baseline.sim_time = 12.0;
+        baseline.step(0.05, universe);
+        baseline.step(0.05, universe);
+        let baseline_speed = baseline.camera_speed_km_s;
+        assert!(baseline_speed.is_finite() && baseline_speed > 0.0);
+
+        let mut crossing = manual_camera(0, 1, 2.0);
+        crossing.sim_time = SIM_TIME_WRAP_SECONDS - 0.04;
+        crossing.step(0.05, universe);
+        assert_eq!(
+            crossing.camera_speed_km_s, 0.0,
+            "first sample primes after wrap"
+        );
+        crossing.step(0.05, universe);
+        crossing.step(0.05, universe);
+        assert!(crossing.camera_speed_km_s.is_finite());
+        assert!(
+            crossing.camera_speed_km_s > baseline_speed * 0.5
+                && crossing.camera_speed_km_s < baseline_speed * 2.0,
+            "wrap crossing must not spike velocity: {} vs baseline {}",
+            crossing.camera_speed_km_s,
+            baseline_speed
+        );
     }
 }
