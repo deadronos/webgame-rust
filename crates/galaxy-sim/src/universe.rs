@@ -96,10 +96,10 @@ impl PlanetDef {
         let z = angle.sin() * self.orbit_radius_au;
         let y = (angle * 1.0).sin() * self.orbit_inclination.sin() * self.orbit_radius_au;
         let local = DVec3::new(x, y, z);
-        if let Some(parent_idx) = self.parent_index {
-            if let Some(parent) = all_planets.get(parent_idx) {
-                return parent.orbital_position_au(sim_time, all_planets) + local;
-            }
+        if let Some(parent_idx) = self.parent_index
+            && let Some(parent) = all_planets.get(parent_idx)
+        {
+            return parent.orbital_position_au(sim_time, all_planets) + local;
         }
         local
     }
@@ -374,7 +374,8 @@ fn generate_galaxy_nebulae(rng: &mut Rng) -> Vec<GalaxyNebula> {
         let arm_offset = (arm as f64) * std::f64::consts::TAU / 4.0;
         let r_norm = rng.next_f64().powf(0.8);
         let r = 5_500.0 + r_norm * (galaxy_radius - 6_500.0);
-        let angle = arm_offset + (r / galaxy_radius).powf(0.62) * arm_twist + rng.next_gaussian() * 0.16;
+        let angle =
+            arm_offset + (r / galaxy_radius).powf(0.62) * arm_twist + rng.next_gaussian() * 0.16;
 
         let x = r * angle.cos();
         let z = r * angle.sin();
@@ -1050,4 +1051,202 @@ fn build_hero_systems() -> Vec<StarSystem> {
             ],
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_universe;
+
+    #[test]
+    fn galaxy_generation_is_deterministic() {
+        let a = GalaxyUniverse::generate(2026_1224);
+        let b = GalaxyUniverse::generate(2026_1224);
+        assert_eq!(a.stars.len(), b.stars.len());
+        assert_eq!(a.nebulae.len(), b.nebulae.len());
+        assert_eq!(a.background_stars.len(), b.background_stars.len());
+        assert_eq!(a.summaries().len(), b.summaries().len());
+
+        for i in (0..a.stars.len()).step_by(997) {
+            assert_eq!(a.stars[i].pos_ly, b.stars[i].pos_ly);
+            assert_eq!(a.stars[i].color, b.stars[i].color);
+            assert_eq!(a.stars[i].size, b.stars[i].size);
+        }
+        for i in (0..a.nebulae.len()).step_by(37) {
+            assert_eq!(a.nebulae[i].pos_ly, b.nebulae[i].pos_ly);
+            assert_eq!(a.nebulae[i].radius_ly, b.nebulae[i].radius_ly);
+        }
+        for (left, right) in a.summaries().iter().zip(b.summaries().iter()) {
+            assert_eq!(left.name, right.name);
+            assert_eq!(left.star_color_hex, right.star_color_hex);
+            assert_eq!(left.planets.len(), right.planets.len());
+        }
+
+        let c = GalaxyUniverse::generate(7);
+        assert_ne!(a.stars[10].pos_ly, c.stars[10].pos_ly);
+    }
+
+    #[test]
+    fn generated_galaxy_has_expected_population_and_bounds() {
+        let universe = GalaxyUniverse::generate(2026_1224);
+        assert_eq!(universe.systems.len(), 5);
+        assert_eq!(
+            universe.stars.len(),
+            110_000 + universe.systems.len(),
+            "110k spiral stars plus hero-system landmarks"
+        );
+        assert_eq!(universe.nebulae.len(), 820);
+        assert_eq!(universe.background_stars.len(), 6_500);
+
+        for star in &universe.stars {
+            for coord in star.pos_ly {
+                assert!(coord.is_finite());
+                assert!(coord.abs() <= 75_000.0, "star far outside galaxy: {coord}");
+            }
+            assert!(
+                star.color
+                    .iter()
+                    .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
+            );
+            assert!(star.size.is_finite() && star.size > 0.0);
+            assert!(star.brightness.is_finite() && star.brightness > 0.0);
+        }
+
+        for nebula in &universe.nebulae {
+            assert!(nebula.pos_ly.iter().all(|c| c.is_finite()));
+            assert!(nebula.radius_ly > 0.0);
+            assert!((0.0..=1.0).contains(&nebula.opacity));
+        }
+
+        for star in &universe.background_stars {
+            let len_sq: f32 = star.pos_ly.iter().map(|c| c * c).sum();
+            assert!(
+                (len_sq - 1.0).abs() < 1e-4,
+                "sky-dome star should lie on unit sphere, |p|^2 = {len_sq}"
+            );
+        }
+    }
+
+    #[test]
+    fn summaries_describe_every_system_and_planet() {
+        let universe = GalaxyUniverse::generate(2026_1224);
+        let summaries = universe.summaries();
+        assert_eq!(summaries.len(), universe.systems.len());
+
+        let names: Vec<&str> = summaries.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Helios Prime",
+                "Cygnus Vela",
+                "Sagittarius Crown",
+                "Lyra Rift",
+                "Kepler Haven"
+            ]
+        );
+        for (idx, summary) in summaries.iter().enumerate() {
+            assert_eq!(summary.index, idx);
+            assert_eq!(summary.name, universe.systems[idx].name);
+            assert_eq!(summary.sector, universe.systems[idx].sector);
+            assert_eq!(
+                summary.star_color_hex,
+                rgb_to_hex(universe.systems[idx].star_color)
+            );
+            assert_eq!(summary.star_color_hex.len(), 7);
+            assert!(summary.star_color_hex.starts_with('#'));
+
+            let source = &universe.systems[idx];
+            assert_eq!(summary.planets.len(), source.planets.len());
+            for (pidx, planet) in summary.planets.iter().enumerate() {
+                let def = &source.planets[pidx];
+                assert_eq!(planet.index, pidx);
+                assert_eq!(planet.name, def.name);
+                assert_eq!(planet.archetype, def.archetype.label());
+                assert_eq!(planet.radius_km, def.radius_km);
+                assert_eq!(planet.orbit_au, def.orbit_radius_au);
+                assert_eq!(planet.has_rings, def.has_rings);
+                assert_eq!(planet.is_moon, def.parent_index.is_some());
+            }
+        }
+
+        // Titanis is the only moon in the curated catalog.
+        let moons: Vec<&PlanetSummary> = summaries
+            .iter()
+            .flat_map(|s| s.planets.iter())
+            .filter(|p| p.is_moon)
+            .collect();
+        assert_eq!(moons.len(), 1);
+        assert_eq!(moons[0].name, "Titanis");
+    }
+
+    #[test]
+    fn all_planet_archetypes_have_distinct_labels_and_codes() {
+        let all = [
+            PlanetArchetype::Terran,
+            PlanetArchetype::Volcanic,
+            PlanetArchetype::Glacial,
+            PlanetArchetype::Desert,
+            PlanetArchetype::Bioluminescent,
+            PlanetArchetype::GasGiant,
+            PlanetArchetype::RockyMoon,
+        ];
+        let mut labels: Vec<&str> = all.iter().map(|a| a.label()).collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), all.len());
+
+        let mut codes: Vec<u32> = all.iter().map(|a| a.code()).collect();
+        codes.sort_unstable();
+        assert_eq!(codes, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn planetary_orbits_and_rotation_are_consistent() {
+        let universe = test_universe();
+        let system = &universe.systems[0];
+        let planet = &system.planets[1];
+
+        let p0 = planet.orbital_position_au(0.0, &system.planets);
+        let expected_r = planet.orbit_radius_au * planet.orbit_inclination.sin().abs().max(0.0);
+        assert!(p0.is_finite());
+        let radial_xz = (p0.x * p0.x + p0.z * p0.z).sqrt();
+        assert!(
+            (radial_xz - planet.orbit_radius_au).abs() < 1e-9,
+            "xz orbit radius mismatch: {radial_xz}"
+        );
+        assert!(p0.y.abs() <= expected_r + 1e-9);
+
+        // Orbits are deterministic and continuous between close samples.
+        let p_later = planet.orbital_position_au(1.0, &system.planets);
+        let p_close = planet.orbital_position_au(1e-4, &system.planets);
+        assert!((p_later - p0).length() > 0.0);
+        assert!((p_close - p0).length() < 1e-3);
+
+        // Rotation advances monotonically with time and has a deterministic seed phase.
+        let angle0 = planet.rotation_angle(0.0);
+        let angle1 = planet.rotation_angle(10.0);
+        assert!((angle1 - angle0 - 10.0 * planet.rotation_speed).abs() < 1e-9);
+
+        // A moon's position is offset from its parent planet's position.
+        let moon = &system.planets[5];
+        let parent_idx = moon.parent_index.expect("Titanis should have a parent");
+        let parent_pos = system.planets[parent_idx].orbital_position_au(12.5, &system.planets);
+        let moon_pos = moon.orbital_position_au(12.5, &system.planets);
+        let offset = moon_pos - parent_pos;
+        let offset_xz = (offset.x * offset.x + offset.z * offset.z).sqrt();
+        assert!(
+            (offset_xz - moon.orbit_radius_au).abs() < 1e-9,
+            "moon should orbit at its configured parent-relative radius"
+        );
+        assert!(offset.y.abs() <= moon.orbit_radius_au * moon.orbit_inclination.sin().abs() + 1e-9);
+        assert!(offset.length() > 0.0);
+    }
+
+    #[test]
+    fn rgb_to_hex_clamps_and_formats() {
+        assert_eq!(rgb_to_hex([0.0, 0.0, 0.0]), "#000000");
+        assert_eq!(rgb_to_hex([1.0, 1.0, 1.0]), "#ffffff");
+        assert_eq!(rgb_to_hex([2.0, -1.0, 0.5]), "#ff0080");
+        assert_eq!(rgb_to_hex([0.1, 0.2, 0.3]), "#1a334d");
+    }
 }

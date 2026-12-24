@@ -6,7 +6,9 @@ use web_sys::{
 
 use crate::shaders;
 use crate::terrain::PlanetQuadtree;
-use crate::universe::{GalaxyNebula, GalaxyStar, GalaxyUniverse, PlanetArchetype, PlanetDef, StarSystem};
+use crate::universe::{
+    GalaxyNebula, GalaxyStar, GalaxyUniverse, PlanetArchetype, PlanetDef, StarSystem,
+};
 
 /// Visual radius of a planet in system AU units (cinematically proportioned so moons & rings look monumental).
 #[inline]
@@ -186,22 +188,33 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(gl: Gl, universe: &GalaxyUniverse) -> Result<Self, String> {
         // Enable RGBA16F render targets if supported
-        let use_hdr_float = gl.get_extension("EXT_color_buffer_float").ok().flatten().is_some();
+        let use_hdr_float = gl
+            .get_extension("EXT_color_buffer_float")
+            .ok()
+            .flatten()
+            .is_some();
 
-        let prog_galaxy_star = GlProgram::compile(&gl, shaders::GALAXY_STAR_VS, shaders::GALAXY_STAR_FS)?;
-        let prog_galaxy_nebula = GlProgram::compile(&gl, shaders::GALAXY_NEBULA_VS, shaders::GALAXY_NEBULA_FS)?;
+        let prog_galaxy_star =
+            GlProgram::compile(&gl, shaders::GALAXY_STAR_VS, shaders::GALAXY_STAR_FS)?;
+        let prog_galaxy_nebula =
+            GlProgram::compile(&gl, shaders::GALAXY_NEBULA_VS, shaders::GALAXY_NEBULA_FS)?;
         let prog_sky_dome = GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::SKY_DOME_FS)?;
         let prog_sky_star = GlProgram::compile(&gl, shaders::SKY_STAR_VS, shaders::SKY_STAR_FS)?;
-        let prog_star_surface = GlProgram::compile(&gl, shaders::STAR_SURFACE_VS, shaders::STAR_SURFACE_FS)?;
+        let prog_star_surface =
+            GlProgram::compile(&gl, shaders::STAR_SURFACE_VS, shaders::STAR_SURFACE_FS)?;
         let prog_corona = GlProgram::compile(&gl, shaders::CORONA_VS, shaders::CORONA_FS)?;
-        let prog_orbit_line = GlProgram::compile(&gl, shaders::ORBIT_LINE_VS, shaders::ORBIT_LINE_FS)?;
+        let prog_orbit_line =
+            GlProgram::compile(&gl, shaders::ORBIT_LINE_VS, shaders::ORBIT_LINE_FS)?;
         let prog_terrain = GlProgram::compile(&gl, shaders::TERRAIN_VS, shaders::TERRAIN_FS)?;
-        let prog_distant_planet = GlProgram::compile(&gl, shaders::DISTANT_PLANET_VS, shaders::DISTANT_PLANET_FS)?;
+        let prog_distant_planet =
+            GlProgram::compile(&gl, shaders::DISTANT_PLANET_VS, shaders::DISTANT_PLANET_FS)?;
         let prog_cloud = GlProgram::compile(&gl, shaders::CLOUD_VS, shaders::CLOUD_FS)?;
         let prog_atmo_halo = GlProgram::compile(&gl, shaders::ATMO_HALO_VS, shaders::ATMO_HALO_FS)?;
         let prog_ring = GlProgram::compile(&gl, shaders::RING_VS, shaders::RING_FS)?;
-        let prog_bloom_bright = GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BRIGHT_FS)?;
-        let prog_bloom_blur = GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BLUR_FS)?;
+        let prog_bloom_bright =
+            GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BRIGHT_FS)?;
+        let prog_bloom_blur =
+            GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BLUR_FS)?;
         let prog_composite = GlProgram::compile(&gl, shaders::SKY_DOME_VS, shaders::COMPOSITE_FS)?;
 
         let galaxy_star_mesh = upload_stars(&gl, &universe.stars)?;
@@ -248,10 +261,11 @@ impl Renderer {
     fn ensure_targets(&mut self, width: i32, height: i32) -> Result<(), String> {
         let w = width.max(2);
         let h = height.max(2);
-        if let Some(t) = &self.targets {
-            if t.width == w && t.height == h {
-                return Ok(());
-            }
+        if let Some(t) = &self.targets
+            && t.width == w
+            && t.height == h
+        {
+            return Ok(());
         }
         if let Some(old) = self.targets.take() {
             self.gl.delete_framebuffer(Some(&old.scene_fbo));
@@ -275,7 +289,8 @@ impl Renderer {
             .create_renderbuffer()
             .ok_or_else(|| "Failed to create depth renderbuffer".to_string())?;
         self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&scene_fbo));
-        self.gl.bind_renderbuffer(Gl::RENDERBUFFER, Some(&scene_depth));
+        self.gl
+            .bind_renderbuffer(Gl::RENDERBUFFER, Some(&scene_depth));
         self.gl
             .renderbuffer_storage(Gl::RENDERBUFFER, Gl::DEPTH_COMPONENT24, w, h);
         self.gl.framebuffer_renderbuffer(
@@ -288,8 +303,10 @@ impl Renderer {
 
         let bloom_w = (w / 2).max(2);
         let bloom_h = (h / 2).max(2);
-        let (bloom_fbo_a, bloom_tex_a) = create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
-        let (bloom_fbo_b, bloom_tex_b) = create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
+        let (bloom_fbo_a, bloom_tex_a) =
+            create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
+        let (bloom_fbo_b, bloom_tex_b) =
+            create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
 
         self.targets = Some(PostProcessTargets {
             width: w,
@@ -308,10 +325,11 @@ impl Renderer {
     }
 
     fn ensure_ring_mesh(&mut self, inner: f32, outer: f32) -> Result<(), String> {
-        if let Some((ci, co, _)) = &self.ring_mesh_cache {
-            if (*ci - inner).abs() < 1e-3 && (*co - outer).abs() < 1e-3 {
-                return Ok(());
-            }
+        if let Some((ci, co, _)) = &self.ring_mesh_cache
+            && (*ci - inner).abs() < 1e-3
+            && (*co - outer).abs() < 1e-3
+        {
+            return Ok(());
         }
         let mesh = build_ring_mesh(&self.gl, inner, outer, 128)?;
         self.ring_mesh_cache = Some((inner, outer, mesh));
@@ -324,7 +342,8 @@ impl Renderer {
         let system = &universe.systems[frame.system_index];
         let focused_planet = &system.planets[frame.planet_index];
         let focused_r_au = planet_visual_radius_au(focused_planet);
-        let focused_planet_pos_au = focused_planet.orbital_position_au(frame.sim_time, &system.planets);
+        let focused_planet_pos_au =
+            focused_planet.orbital_position_au(frame.sim_time, &system.planets);
 
         let dist_radii = frame.cam_rel_planet_radii.length().max(1.0002);
         let alt_radii = (dist_radii - 1.0).max(0.0001);
@@ -345,7 +364,8 @@ impl Renderer {
         // - System elements fade out once deep in galactic view
         let system_alpha = (1.0 - smoothstep_f64(18.0, 95.0, dist_from_star_au)) as f32;
         // - Focused planet uses the ultra-LOD f64 Quadtree when within 18 planet radii (except Gas Giants)
-        let use_quadtree = focused_planet.archetype != PlanetArchetype::GasGiant && dist_radii <= 20.0;
+        let use_quadtree =
+            focused_planet.archetype != PlanetArchetype::GasGiant && dist_radii <= 20.0;
 
         // Sun direction from focused planet
         let sun_dir_from_planet = (-focused_planet_pos_au).normalize_or_zero();
@@ -380,14 +400,31 @@ impl Renderer {
 
         // 1A: Sky Dome (Milky Way backdrop + Planetary Rayleigh/Mie Sky)
         self.prog_sky_dome.bind(&self.gl);
-        self.prog_sky_dome.set_mat4(&self.gl, "uInvViewProj", &vp_sky.inverse());
-        self.prog_sky_dome.set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
-        self.prog_sky_dome.set_vec3(&self.gl, "uPlanetUp", planet_up_at_cam.as_vec3());
-        self.prog_sky_dome.set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(focused_planet.atmo_color));
-        self.prog_sky_dome.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(focused_planet.atmo_sunset_color));
-        self.prog_sky_dome.set_f32(&self.gl, "uAtmoBlend", atmo_blend);
-        self.prog_sky_dome.set_f32(&self.gl, "uAtmoDensity", focused_planet.atmo_density);
-        self.prog_sky_dome.set_f32(&self.gl, "uGalaxyBgFade", (1.0 - galaxy_alpha * 0.85).max(0.1));
+        self.prog_sky_dome
+            .set_mat4(&self.gl, "uInvViewProj", &vp_sky.inverse());
+        self.prog_sky_dome
+            .set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
+        self.prog_sky_dome
+            .set_vec3(&self.gl, "uPlanetUp", planet_up_at_cam.as_vec3());
+        self.prog_sky_dome.set_vec3(
+            &self.gl,
+            "uAtmoColor",
+            Vec3::from_array(focused_planet.atmo_color),
+        );
+        self.prog_sky_dome.set_vec3(
+            &self.gl,
+            "uSunsetColor",
+            Vec3::from_array(focused_planet.atmo_sunset_color),
+        );
+        self.prog_sky_dome
+            .set_f32(&self.gl, "uAtmoBlend", atmo_blend);
+        self.prog_sky_dome
+            .set_f32(&self.gl, "uAtmoDensity", focused_planet.atmo_density);
+        self.prog_sky_dome.set_f32(
+            &self.gl,
+            "uGalaxyBgFade",
+            (1.0 - galaxy_alpha * 0.85).max(0.1),
+        );
         self.gl.bind_vertex_array(Some(&self.empty_vao));
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
@@ -399,9 +436,12 @@ impl Renderer {
             self.gl.enable(Gl::BLEND);
             self.gl.blend_func(Gl::SRC_ALPHA, Gl::ONE);
             self.prog_sky_star.bind(&self.gl);
-            self.prog_sky_star.set_mat4(&self.gl, "uViewProjNoTrans", &vp_sky);
-            self.prog_sky_star.set_f32(&self.gl, "uAlpha", sky_star_alpha);
-            self.prog_sky_star.set_f32(&self.gl, "uTime", frame.real_time as f32);
+            self.prog_sky_star
+                .set_mat4(&self.gl, "uViewProjNoTrans", &vp_sky);
+            self.prog_sky_star
+                .set_f32(&self.gl, "uAlpha", sky_star_alpha);
+            self.prog_sky_star
+                .set_f32(&self.gl, "uTime", frame.real_time as f32);
             self.gl.bind_vertex_array(Some(&self.sky_star_mesh.vao));
             self.gl.draw_arrays(Gl::POINTS, 0, self.sky_star_mesh.count);
         }
@@ -419,22 +459,37 @@ impl Renderer {
 
             // Nebulae glow clouds first
             self.prog_galaxy_nebula.bind(&self.gl);
-            self.prog_galaxy_nebula.set_mat4(&self.gl, "uViewProj", &vp_sky);
-            self.prog_galaxy_nebula.set_vec3(&self.gl, "uCamPos", galaxy_cam_ly.as_vec3());
-            self.prog_galaxy_nebula.set_f32(&self.gl, "uViewportHeight", frame.height as f32);
-            self.prog_galaxy_nebula.set_f32(&self.gl, "uAlpha", galaxy_alpha);
-            self.gl.bind_vertex_array(Some(&self.galaxy_nebula_mesh.vao));
-            self.gl.draw_arrays(Gl::POINTS, 0, self.galaxy_nebula_mesh.count);
+            self.prog_galaxy_nebula
+                .set_mat4(&self.gl, "uViewProj", &vp_sky);
+            self.prog_galaxy_nebula
+                .set_vec3(&self.gl, "uCamPos", galaxy_cam_ly.as_vec3());
+            self.prog_galaxy_nebula
+                .set_f32(&self.gl, "uViewportHeight", frame.height as f32);
+            self.prog_galaxy_nebula
+                .set_f32(&self.gl, "uAlpha", galaxy_alpha);
+            self.gl
+                .bind_vertex_array(Some(&self.galaxy_nebula_mesh.vao));
+            self.gl
+                .draw_arrays(Gl::POINTS, 0, self.galaxy_nebula_mesh.count);
 
             // 110,000 Spiral galaxy stars
             self.prog_galaxy_star.bind(&self.gl);
-            self.prog_galaxy_star.set_mat4(&self.gl, "uViewProj", &vp_sky);
-            self.prog_galaxy_star.set_vec3(&self.gl, "uCamPos", galaxy_cam_ly.as_vec3());
-            self.prog_galaxy_star.set_f32(&self.gl, "uPointScale", (frame.height as f32 / 900.0).clamp(0.7, 2.2) * 3.1);
-            self.prog_galaxy_star.set_f32(&self.gl, "uAlpha", galaxy_alpha);
-            self.prog_galaxy_star.set_f32(&self.gl, "uTime", frame.real_time as f32);
+            self.prog_galaxy_star
+                .set_mat4(&self.gl, "uViewProj", &vp_sky);
+            self.prog_galaxy_star
+                .set_vec3(&self.gl, "uCamPos", galaxy_cam_ly.as_vec3());
+            self.prog_galaxy_star.set_f32(
+                &self.gl,
+                "uPointScale",
+                (frame.height as f32 / 900.0).clamp(0.7, 2.2) * 3.1,
+            );
+            self.prog_galaxy_star
+                .set_f32(&self.gl, "uAlpha", galaxy_alpha);
+            self.prog_galaxy_star
+                .set_f32(&self.gl, "uTime", frame.real_time as f32);
             self.gl.bind_vertex_array(Some(&self.galaxy_star_mesh.vao));
-            self.gl.draw_arrays(Gl::POINTS, 0, self.galaxy_star_mesh.count);
+            self.gl
+                .draw_arrays(Gl::POINTS, 0, self.galaxy_star_mesh.count);
         }
 
         // =========================================================================
@@ -463,7 +518,8 @@ impl Renderer {
 
                 for p in &system.planets {
                     let center_au = if let Some(parent_idx) = p.parent_index {
-                        system.planets[parent_idx].orbital_position_au(frame.sim_time, &system.planets)
+                        system.planets[parent_idx]
+                            .orbital_position_au(frame.sim_time, &system.planets)
                     } else {
                         DVec3::ZERO
                     };
@@ -472,7 +528,8 @@ impl Renderer {
                     let scale_m = Mat4::from_scale(Vec3::splat(p.orbit_radius_au as f32));
                     let mvp = vp_sys * Mat4::from_translation(center_rel) * tilt_m * scale_m;
                     self.prog_orbit_line.set_mat4(&self.gl, "uViewProj", &mvp);
-                    self.prog_orbit_line.set_vec3(&self.gl, "uCenterOffset", Vec3::ZERO);
+                    self.prog_orbit_line
+                        .set_vec3(&self.gl, "uCenterOffset", Vec3::ZERO);
                     let is_focused = p.id == focused_planet.id;
                     let col = if is_focused {
                         Vec3::from_array(p.accent_color) * 1.1
@@ -483,9 +540,14 @@ impl Renderer {
                     self.prog_orbit_line.set_f32(
                         &self.gl,
                         "uAlpha",
-                        if is_focused { orbit_alpha * 1.6 } else { orbit_alpha * 0.7 },
+                        if is_focused {
+                            orbit_alpha * 1.6
+                        } else {
+                            orbit_alpha * 0.7
+                        },
                     );
-                    self.gl.draw_arrays(Gl::LINE_LOOP, 0, self.orbit_circle.count);
+                    self.gl
+                        .draw_arrays(Gl::LINE_LOOP, 0, self.orbit_circle.count);
                 }
                 self.gl.depth_mask(true);
                 self.gl.disable(Gl::BLEND);
@@ -496,13 +558,26 @@ impl Renderer {
             self.gl.enable(Gl::CULL_FACE);
             self.gl.cull_face(Gl::BACK);
             self.prog_star_surface.bind(&self.gl);
-            self.prog_star_surface.set_mat4(&self.gl, "uViewProj", &vp_sys);
-            self.prog_star_surface.set_vec3(&self.gl, "uOffset", star_rel);
-            self.prog_star_surface.set_f32(&self.gl, "uRadius", system.star_radius_au as f32);
-            self.prog_star_surface.set_vec3(&self.gl, "uStarColor", Vec3::from_array(system.star_color));
-            self.prog_star_surface.set_f32(&self.gl, "uTime", frame.real_time as f32);
+            self.prog_star_surface
+                .set_mat4(&self.gl, "uViewProj", &vp_sys);
+            self.prog_star_surface
+                .set_vec3(&self.gl, "uOffset", star_rel);
+            self.prog_star_surface
+                .set_f32(&self.gl, "uRadius", system.star_radius_au as f32);
+            self.prog_star_surface.set_vec3(
+                &self.gl,
+                "uStarColor",
+                Vec3::from_array(system.star_color),
+            );
+            self.prog_star_surface
+                .set_f32(&self.gl, "uTime", frame.real_time as f32);
             self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
-            self.gl.draw_elements_with_i32(Gl::TRIANGLES, self.unit_sphere.count, Gl::UNSIGNED_SHORT, 0);
+            self.gl.draw_elements_with_i32(
+                Gl::TRIANGLES,
+                self.unit_sphere.count,
+                Gl::UNSIGNED_SHORT,
+                0,
+            );
 
             // 2C: Non-focused planets (and focused planet if in system view or Gas Giant)
             // Sort planets back-to-front so transparent rings & atmospheres blend cleanly
@@ -534,13 +609,22 @@ impl Renderer {
             self.prog_corona.bind(&self.gl);
             self.prog_corona.set_mat4(&self.gl, "uViewProj", &vp_sys);
             self.prog_corona.set_vec3(&self.gl, "uOffset", star_rel);
-            self.prog_corona.set_vec3(&self.gl, "uCamRight", frame.cam_right.as_vec3());
-            self.prog_corona.set_vec3(&self.gl, "uCamUp", frame.cam_up.as_vec3());
-            let corona_size = (system.star_radius_au as f32) * (5.8 + (dist_from_star_au as f32 * 0.14).min(6.0));
+            self.prog_corona
+                .set_vec3(&self.gl, "uCamRight", frame.cam_right.as_vec3());
+            self.prog_corona
+                .set_vec3(&self.gl, "uCamUp", frame.cam_up.as_vec3());
+            let corona_size =
+                (system.star_radius_au as f32) * (5.8 + (dist_from_star_au as f32 * 0.14).min(6.0));
             self.prog_corona.set_f32(&self.gl, "uSize", corona_size);
-            self.prog_corona.set_vec3(&self.gl, "uStarColor", Vec3::from_array(system.star_color));
-            self.prog_corona.set_f32(&self.gl, "uTime", frame.real_time as f32);
-            self.prog_corona.set_f32(&self.gl, "uIntensity", system.luminosity * system_alpha * 1.15);
+            self.prog_corona
+                .set_vec3(&self.gl, "uStarColor", Vec3::from_array(system.star_color));
+            self.prog_corona
+                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+            self.prog_corona.set_f32(
+                &self.gl,
+                "uIntensity",
+                system.luminosity * system_alpha * 1.15,
+            );
             self.gl.bind_vertex_array(Some(&self.empty_vao));
             self.gl.draw_arrays(Gl::TRIANGLES, 0, 6);
             self.gl.depth_mask(true);
@@ -553,14 +637,20 @@ impl Renderer {
         if use_quadtree {
             // Ensure quadtree matches current focused planet
             let need_rebuild = match &self.quadtree {
-                Some(qt) => qt.system_index != frame.system_index || qt.planet_id != focused_planet.id,
+                Some(qt) => {
+                    qt.system_index != frame.system_index || qt.planet_id != focused_planet.id
+                }
                 None => true,
             };
             if need_rebuild {
                 if let Some(mut old) = self.quadtree.take() {
                     old.destroy(&self.gl);
                 }
-                self.quadtree = Some(PlanetQuadtree::new(&self.gl, frame.system_index, focused_planet)?);
+                self.quadtree = Some(PlanetQuadtree::new(
+                    &self.gl,
+                    frame.system_index,
+                    focused_planet,
+                )?);
             }
 
             let rot_d = planet_rotation_mat3_d(focused_planet, frame.sim_time);
@@ -595,25 +685,88 @@ impl Renderer {
             self.prog_terrain.bind(&self.gl);
             self.prog_terrain.set_mat4(&self.gl, "uViewProj", &vp_p);
             self.prog_terrain.set_mat3(&self.gl, "uPlanetRot", &rot_f);
-            self.prog_terrain.set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
-            self.prog_terrain.set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
-            self.prog_terrain.set_vec3(&self.gl, "uPlanetCenterRelCam", (-frame.cam_rel_planet_radii).as_vec3());
-            self.prog_terrain.set_i32(&self.gl, "uArchetype", focused_planet.archetype.code() as i32);
-            self.prog_terrain.set_f32(&self.gl, "uTime", frame.real_time as f32);
-            self.prog_terrain.set_f32(&self.gl, "uHasOcean", if focused_planet.has_ocean { 1.0 } else { 0.0 });
-            self.prog_terrain.set_vec3(&self.gl, "uOceanDeep", Vec3::from_array(focused_planet.ocean_deep_color));
-            self.prog_terrain.set_vec3(&self.gl, "uOceanShallow", Vec3::from_array(focused_planet.ocean_shallow_color));
-            self.prog_terrain.set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(focused_planet.atmo_color));
-            self.prog_terrain.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(focused_planet.atmo_sunset_color));
-            self.prog_terrain.set_f32(&self.gl, "uAtmoDensity", if focused_planet.has_atmosphere { focused_planet.atmo_density } else { 0.0 });
-            self.prog_terrain.set_f32(&self.gl, "uAtmoBlend", atmo_blend);
-            self.prog_terrain.set_f32(&self.gl, "uHasCityLights", if focused_planet.has_city_lights { 1.0 } else { 0.0 });
-            self.prog_terrain.set_f32(&self.gl, "uHasLava", if focused_planet.has_lava { 1.0 } else { 0.0 });
-            self.prog_terrain.set_f32(&self.gl, "uHasBiolum", if focused_planet.has_biolum { 1.0 } else { 0.0 });
-            self.prog_terrain.set_f32(&self.gl, "uHasRings", if focused_planet.has_rings { 1.0 } else { 0.0 });
-            self.prog_terrain.set_f32(&self.gl, "uRingInner", focused_planet.ring_inner);
-            self.prog_terrain.set_f32(&self.gl, "uRingOuter", focused_planet.ring_outer);
-            self.prog_terrain.set_f32(&self.gl, "uSeed", (focused_planet.seed % 10000) as f32);
+            self.prog_terrain
+                .set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
+            self.prog_terrain
+                .set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
+            self.prog_terrain.set_vec3(
+                &self.gl,
+                "uPlanetCenterRelCam",
+                (-frame.cam_rel_planet_radii).as_vec3(),
+            );
+            self.prog_terrain.set_i32(
+                &self.gl,
+                "uArchetype",
+                focused_planet.archetype.code() as i32,
+            );
+            self.prog_terrain
+                .set_f32(&self.gl, "uTime", frame.real_time as f32);
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uHasOcean",
+                if focused_planet.has_ocean { 1.0 } else { 0.0 },
+            );
+            self.prog_terrain.set_vec3(
+                &self.gl,
+                "uOceanDeep",
+                Vec3::from_array(focused_planet.ocean_deep_color),
+            );
+            self.prog_terrain.set_vec3(
+                &self.gl,
+                "uOceanShallow",
+                Vec3::from_array(focused_planet.ocean_shallow_color),
+            );
+            self.prog_terrain.set_vec3(
+                &self.gl,
+                "uAtmoColor",
+                Vec3::from_array(focused_planet.atmo_color),
+            );
+            self.prog_terrain.set_vec3(
+                &self.gl,
+                "uSunsetColor",
+                Vec3::from_array(focused_planet.atmo_sunset_color),
+            );
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uAtmoDensity",
+                if focused_planet.has_atmosphere {
+                    focused_planet.atmo_density
+                } else {
+                    0.0
+                },
+            );
+            self.prog_terrain
+                .set_f32(&self.gl, "uAtmoBlend", atmo_blend);
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uHasCityLights",
+                if focused_planet.has_city_lights {
+                    1.0
+                } else {
+                    0.0
+                },
+            );
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uHasLava",
+                if focused_planet.has_lava { 1.0 } else { 0.0 },
+            );
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uHasBiolum",
+                if focused_planet.has_biolum { 1.0 } else { 0.0 },
+            );
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uHasRings",
+                if focused_planet.has_rings { 1.0 } else { 0.0 },
+            );
+            self.prog_terrain
+                .set_f32(&self.gl, "uRingInner", focused_planet.ring_inner);
+            self.prog_terrain
+                .set_f32(&self.gl, "uRingOuter", focused_planet.ring_outer);
+            self.prog_terrain
+                .set_f32(&self.gl, "uSeed", (focused_planet.seed % 10000) as f32);
 
             if let Some(qt) = &mut self.quadtree {
                 let idx_count = qt.index_count();
@@ -622,9 +775,11 @@ impl Renderer {
                     // EXACT f64 subtraction before converting to f32 -> ZERO jitter at 10m altitude!
                     let patch_world = rot_d * patch.center_local;
                     let offset_cam = (patch_world - frame.cam_rel_planet_radii).as_vec3();
-                    self.prog_terrain.set_vec3(&self.gl, "uPatchOffsetCam", offset_cam);
+                    self.prog_terrain
+                        .set_vec3(&self.gl, "uPatchOffsetCam", offset_cam);
                     self.gl.bind_vertex_array(Some(patch.vao));
-                    self.gl.draw_elements_with_i32(Gl::TRIANGLES, idx_count, Gl::UNSIGNED_SHORT, 0);
+                    self.gl
+                        .draw_elements_with_i32(Gl::TRIANGLES, idx_count, Gl::UNSIGNED_SHORT, 0);
                 }
                 self.active_patches = qt.active_patch_count;
                 self.max_lod_depth = qt.max_active_depth;
@@ -650,18 +805,44 @@ impl Renderer {
                     self.prog_cloud.bind(&self.gl);
                     self.prog_cloud.set_mat4(&self.gl, "uViewProj", &vp_p);
                     self.prog_cloud.set_mat3(&self.gl, "uPlanetRot", &rot_f);
-                    self.prog_cloud.set_vec3(&self.gl, "uOffset", planet_offset_f);
+                    self.prog_cloud
+                        .set_vec3(&self.gl, "uOffset", planet_offset_f);
                     self.prog_cloud.set_f32(&self.gl, "uRadius", cloud_r);
-                    self.prog_cloud.set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
-                    self.prog_cloud.set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
-                    self.prog_cloud.set_vec3(&self.gl, "uCloudColor", Vec3::from_array(focused_planet.cloud_color));
-                    self.prog_cloud.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(focused_planet.atmo_sunset_color));
-                    self.prog_cloud.set_f32(&self.gl, "uCoverage", focused_planet.cloud_coverage);
-                    self.prog_cloud.set_f32(&self.gl, "uOpacityScale", cloud_fade);
-                    self.prog_cloud.set_f32(&self.gl, "uTime", frame.real_time as f32);
-                    self.prog_cloud.set_f32(&self.gl, "uSeed", (focused_planet.seed % 10000) as f32);
+                    self.prog_cloud
+                        .set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
+                    self.prog_cloud.set_vec3(
+                        &self.gl,
+                        "uSunColor",
+                        Vec3::from_array(system.star_color),
+                    );
+                    self.prog_cloud.set_vec3(
+                        &self.gl,
+                        "uCloudColor",
+                        Vec3::from_array(focused_planet.cloud_color),
+                    );
+                    self.prog_cloud.set_vec3(
+                        &self.gl,
+                        "uSunsetColor",
+                        Vec3::from_array(focused_planet.atmo_sunset_color),
+                    );
+                    self.prog_cloud
+                        .set_f32(&self.gl, "uCoverage", focused_planet.cloud_coverage);
+                    self.prog_cloud
+                        .set_f32(&self.gl, "uOpacityScale", cloud_fade);
+                    self.prog_cloud
+                        .set_f32(&self.gl, "uTime", frame.real_time as f32);
+                    self.prog_cloud.set_f32(
+                        &self.gl,
+                        "uSeed",
+                        (focused_planet.seed % 10000) as f32,
+                    );
                     self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
-                    self.gl.draw_elements_with_i32(Gl::TRIANGLES, self.unit_sphere.count, Gl::UNSIGNED_SHORT, 0);
+                    self.gl.draw_elements_with_i32(
+                        Gl::TRIANGLES,
+                        self.unit_sphere.count,
+                        Gl::UNSIGNED_SHORT,
+                        0,
+                    );
                 }
             }
 
@@ -677,16 +858,29 @@ impl Renderer {
                 self.prog_ring.bind(&self.gl);
                 self.prog_ring.set_mat4(&self.gl, "uViewProj", &vp_p);
                 self.prog_ring.set_mat3(&self.gl, "uPlanetRot", &rot_f);
-                self.prog_ring.set_vec3(&self.gl, "uOffset", planet_offset_f);
+                self.prog_ring
+                    .set_vec3(&self.gl, "uOffset", planet_offset_f);
                 self.prog_ring.set_f32(&self.gl, "uScale", 1.0);
                 self.prog_ring.set_vec3(&self.gl, "uLocalSunDir", local_sun);
-                self.prog_ring.set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
-                self.prog_ring.set_vec3(&self.gl, "uRingColor", Vec3::from_array(focused_planet.ring_color));
-                self.prog_ring.set_f32(&self.gl, "uInner", focused_planet.ring_inner);
-                self.prog_ring.set_f32(&self.gl, "uOuter", focused_planet.ring_outer);
+                self.prog_ring
+                    .set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
+                self.prog_ring.set_vec3(
+                    &self.gl,
+                    "uRingColor",
+                    Vec3::from_array(focused_planet.ring_color),
+                );
+                self.prog_ring
+                    .set_f32(&self.gl, "uInner", focused_planet.ring_inner);
+                self.prog_ring
+                    .set_f32(&self.gl, "uOuter", focused_planet.ring_outer);
                 if let Some((_, _, ring_mesh)) = &self.ring_mesh_cache {
                     self.gl.bind_vertex_array(Some(&ring_mesh.vao));
-                    self.gl.draw_elements_with_i32(Gl::TRIANGLES, ring_mesh.count, Gl::UNSIGNED_SHORT, 0);
+                    self.gl.draw_elements_with_i32(
+                        Gl::TRIANGLES,
+                        ring_mesh.count,
+                        Gl::UNSIGNED_SHORT,
+                        0,
+                    );
                 }
             }
 
@@ -705,15 +899,35 @@ impl Renderer {
 
                 self.prog_atmo_halo.bind(&self.gl);
                 self.prog_atmo_halo.set_mat4(&self.gl, "uViewProj", &vp_p);
-                self.prog_atmo_halo.set_vec3(&self.gl, "uOffset", planet_offset_f);
-                self.prog_atmo_halo.set_f32(&self.gl, "uRadius", 1.0 + focused_planet.atmo_height_ratio * 1.15);
-                self.prog_atmo_halo.set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
-                self.prog_atmo_halo.set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(focused_planet.atmo_color));
-                self.prog_atmo_halo.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(focused_planet.atmo_sunset_color));
-                self.prog_atmo_halo.set_f32(&self.gl, "uDensity", focused_planet.atmo_density);
+                self.prog_atmo_halo
+                    .set_vec3(&self.gl, "uOffset", planet_offset_f);
+                self.prog_atmo_halo.set_f32(
+                    &self.gl,
+                    "uRadius",
+                    1.0 + focused_planet.atmo_height_ratio * 1.15,
+                );
+                self.prog_atmo_halo
+                    .set_vec3(&self.gl, "uSunDir", sun_dir_from_planet.as_vec3());
+                self.prog_atmo_halo.set_vec3(
+                    &self.gl,
+                    "uAtmoColor",
+                    Vec3::from_array(focused_planet.atmo_color),
+                );
+                self.prog_atmo_halo.set_vec3(
+                    &self.gl,
+                    "uSunsetColor",
+                    Vec3::from_array(focused_planet.atmo_sunset_color),
+                );
+                self.prog_atmo_halo
+                    .set_f32(&self.gl, "uDensity", focused_planet.atmo_density);
                 self.prog_atmo_halo.set_f32(&self.gl, "uFade", halo_fade);
                 self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
-                self.gl.draw_elements_with_i32(Gl::TRIANGLES, self.unit_sphere.count, Gl::UNSIGNED_SHORT, 0);
+                self.gl.draw_elements_with_i32(
+                    Gl::TRIANGLES,
+                    self.unit_sphere.count,
+                    Gl::UNSIGNED_SHORT,
+                    0,
+                );
             }
 
             self.gl.depth_mask(true);
@@ -727,7 +941,12 @@ impl Renderer {
         // =========================================================================
         // PASS 4: HDR BLOOM + ACES FILMIC COMPOSITE TO DEFAULT SCREEN FRAMEBUFFER
         // =========================================================================
-        self.render_post_process(frame.width, frame.height, frame.bloom_strength, galaxy_alpha);
+        self.render_post_process(
+            frame.width,
+            frame.height,
+            frame.bloom_strength,
+            galaxy_alpha,
+        );
         Ok(())
     }
 
@@ -756,22 +975,56 @@ impl Renderer {
         self.gl.depth_mask(true);
 
         self.prog_distant_planet.bind(&self.gl);
-        self.prog_distant_planet.set_mat4(&self.gl, "uViewProj", vp_sys);
-        self.prog_distant_planet.set_mat3(&self.gl, "uPlanetRot", &rot_f);
-        self.prog_distant_planet.set_vec3(&self.gl, "uOffset", offset);
-        self.prog_distant_planet.set_f32(&self.gl, "uRadius", radius);
-        self.prog_distant_planet.set_vec3(&self.gl, "uSunDir", sun_dir);
-        self.prog_distant_planet.set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
-        self.prog_distant_planet.set_vec3(&self.gl, "uAccentColor", Vec3::from_array(p.accent_color));
-        self.prog_distant_planet.set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(p.atmo_color));
-        self.prog_distant_planet.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(p.atmo_sunset_color));
-        self.prog_distant_planet.set_f32(&self.gl, "uAtmoDensity", if p.has_atmosphere { p.atmo_density } else { 0.0 });
-        self.prog_distant_planet.set_i32(&self.gl, "uArchetype", p.archetype.code() as i32);
-        self.prog_distant_planet.set_f32(&self.gl, "uTime", frame.real_time as f32);
-        self.prog_distant_planet.set_f32(&self.gl, "uSeed", (p.seed % 10000) as f32);
+        self.prog_distant_planet
+            .set_mat4(&self.gl, "uViewProj", vp_sys);
+        self.prog_distant_planet
+            .set_mat3(&self.gl, "uPlanetRot", &rot_f);
+        self.prog_distant_planet
+            .set_vec3(&self.gl, "uOffset", offset);
+        self.prog_distant_planet
+            .set_f32(&self.gl, "uRadius", radius);
+        self.prog_distant_planet
+            .set_vec3(&self.gl, "uSunDir", sun_dir);
+        self.prog_distant_planet.set_vec3(
+            &self.gl,
+            "uSunColor",
+            Vec3::from_array(system.star_color),
+        );
+        self.prog_distant_planet.set_vec3(
+            &self.gl,
+            "uAccentColor",
+            Vec3::from_array(p.accent_color),
+        );
+        self.prog_distant_planet
+            .set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(p.atmo_color));
+        self.prog_distant_planet.set_vec3(
+            &self.gl,
+            "uSunsetColor",
+            Vec3::from_array(p.atmo_sunset_color),
+        );
+        self.prog_distant_planet.set_f32(
+            &self.gl,
+            "uAtmoDensity",
+            if p.has_atmosphere {
+                p.atmo_density
+            } else {
+                0.0
+            },
+        );
+        self.prog_distant_planet
+            .set_i32(&self.gl, "uArchetype", p.archetype.code() as i32);
+        self.prog_distant_planet
+            .set_f32(&self.gl, "uTime", frame.real_time as f32);
+        self.prog_distant_planet
+            .set_f32(&self.gl, "uSeed", (p.seed % 10000) as f32);
 
         self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
-        self.gl.draw_elements_with_i32(Gl::TRIANGLES, self.unit_sphere.count, Gl::UNSIGNED_SHORT, 0);
+        self.gl.draw_elements_with_i32(
+            Gl::TRIANGLES,
+            self.unit_sphere.count,
+            Gl::UNSIGNED_SHORT,
+            0,
+        );
 
         if p.has_rings {
             self.ensure_ring_mesh(p.ring_inner, p.ring_outer)?;
@@ -787,13 +1040,20 @@ impl Renderer {
             self.prog_ring.set_vec3(&self.gl, "uOffset", offset);
             self.prog_ring.set_f32(&self.gl, "uScale", radius);
             self.prog_ring.set_vec3(&self.gl, "uLocalSunDir", local_sun);
-            self.prog_ring.set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
-            self.prog_ring.set_vec3(&self.gl, "uRingColor", Vec3::from_array(p.ring_color));
+            self.prog_ring
+                .set_vec3(&self.gl, "uSunColor", Vec3::from_array(system.star_color));
+            self.prog_ring
+                .set_vec3(&self.gl, "uRingColor", Vec3::from_array(p.ring_color));
             self.prog_ring.set_f32(&self.gl, "uInner", p.ring_inner);
             self.prog_ring.set_f32(&self.gl, "uOuter", p.ring_outer);
             if let Some((_, _, ring_mesh)) = &self.ring_mesh_cache {
                 self.gl.bind_vertex_array(Some(&ring_mesh.vao));
-                self.gl.draw_elements_with_i32(Gl::TRIANGLES, ring_mesh.count, Gl::UNSIGNED_SHORT, 0);
+                self.gl.draw_elements_with_i32(
+                    Gl::TRIANGLES,
+                    ring_mesh.count,
+                    Gl::UNSIGNED_SHORT,
+                    0,
+                );
             }
             self.gl.depth_mask(true);
             self.gl.disable(Gl::BLEND);
@@ -809,14 +1069,29 @@ impl Renderer {
             self.prog_atmo_halo.bind(&self.gl);
             self.prog_atmo_halo.set_mat4(&self.gl, "uViewProj", vp_sys);
             self.prog_atmo_halo.set_vec3(&self.gl, "uOffset", offset);
-            self.prog_atmo_halo.set_f32(&self.gl, "uRadius", radius * (1.0 + p.atmo_height_ratio * 1.15));
+            self.prog_atmo_halo.set_f32(
+                &self.gl,
+                "uRadius",
+                radius * (1.0 + p.atmo_height_ratio * 1.15),
+            );
             self.prog_atmo_halo.set_vec3(&self.gl, "uSunDir", sun_dir);
-            self.prog_atmo_halo.set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(p.atmo_color));
-            self.prog_atmo_halo.set_vec3(&self.gl, "uSunsetColor", Vec3::from_array(p.atmo_sunset_color));
-            self.prog_atmo_halo.set_f32(&self.gl, "uDensity", p.atmo_density);
+            self.prog_atmo_halo
+                .set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(p.atmo_color));
+            self.prog_atmo_halo.set_vec3(
+                &self.gl,
+                "uSunsetColor",
+                Vec3::from_array(p.atmo_sunset_color),
+            );
+            self.prog_atmo_halo
+                .set_f32(&self.gl, "uDensity", p.atmo_density);
             self.prog_atmo_halo.set_f32(&self.gl, "uFade", 1.0);
             self.gl.bind_vertex_array(Some(&self.unit_sphere.vao));
-            self.gl.draw_elements_with_i32(Gl::TRIANGLES, self.unit_sphere.count, Gl::UNSIGNED_SHORT, 0);
+            self.gl.draw_elements_with_i32(
+                Gl::TRIANGLES,
+                self.unit_sphere.count,
+                Gl::UNSIGNED_SHORT,
+                0,
+            );
             self.gl.depth_mask(true);
             self.gl.disable(Gl::BLEND);
             self.gl.cull_face(Gl::BACK);
@@ -836,13 +1111,15 @@ impl Renderer {
         self.gl.bind_vertex_array(Some(&self.empty_vao));
 
         // 1. Bright-pass into bloom_fbo_a
-        self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
+        self.gl
+            .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
         self.gl.viewport(0, 0, t.bloom_w, t.bloom_h);
         self.prog_bloom_bright.bind(&self.gl);
         self.gl.active_texture(Gl::TEXTURE0);
         self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.scene_color));
         self.prog_bloom_bright.set_i32(&self.gl, "uScene", 0);
-        self.prog_bloom_bright.set_f32(&self.gl, "uThreshold", 0.72 - galaxy_alpha * 0.25);
+        self.prog_bloom_bright
+            .set_f32(&self.gl, "uThreshold", 0.72 - galaxy_alpha * 0.25);
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
         // 2. Separable Gaussian blur (2 ping-pong passes)
@@ -850,15 +1127,19 @@ impl Renderer {
         self.prog_bloom_blur.set_i32(&self.gl, "uTex", 0);
         for _ in 0..2 {
             // Horizontal: A -> B
-            self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_b));
+            self.gl
+                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_b));
             self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_a));
-            self.prog_bloom_blur.set_vec2(&self.gl, "uDir", 1.0 / (t.bloom_w as f32), 0.0);
+            self.prog_bloom_blur
+                .set_vec2(&self.gl, "uDir", 1.0 / (t.bloom_w as f32), 0.0);
             self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
             // Vertical: B -> A
-            self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
+            self.gl
+                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
             self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_b));
-            self.prog_bloom_blur.set_vec2(&self.gl, "uDir", 0.0, 1.0 / (t.bloom_h as f32));
+            self.prog_bloom_blur
+                .set_vec2(&self.gl, "uDir", 0.0, 1.0 / (t.bloom_h as f32));
             self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
         }
 
@@ -872,8 +1153,10 @@ impl Renderer {
         self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_a));
         self.prog_composite.set_i32(&self.gl, "uScene", 0);
         self.prog_composite.set_i32(&self.gl, "uBloom", 1);
-        self.prog_composite.set_f32(&self.gl, "uExposure", 1.08 + galaxy_alpha * 0.28);
-        self.prog_composite.set_f32(&self.gl, "uBloomStrength", bloom_strength);
+        self.prog_composite
+            .set_f32(&self.gl, "uExposure", 1.08 + galaxy_alpha * 0.28);
+        self.prog_composite
+            .set_f32(&self.gl, "uBloomStrength", bloom_strength);
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
     }
 }
@@ -924,7 +1207,13 @@ fn create_color_fbo(
     gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
 
     gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&fbo));
-    gl.framebuffer_texture_2d(Gl::FRAMEBUFFER, Gl::COLOR_ATTACHMENT0, Gl::TEXTURE_2D, Some(&tex), 0);
+    gl.framebuffer_texture_2d(
+        Gl::FRAMEBUFFER,
+        Gl::COLOR_ATTACHMENT0,
+        Gl::TEXTURE_2D,
+        Some(&tex),
+        0,
+    );
     gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
     gl.bind_texture(Gl::TEXTURE_2D, None);
 
@@ -1151,4 +1440,86 @@ fn build_ring_mesh(gl: &Gl, inner: f32, outer: f32, segs: usize) -> Result<MeshG
         _ibo: Some(ibo),
         count: indices.len() as i32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_universe;
+
+    fn max_abs(m: DMat3) -> f64 {
+        m.to_cols_array()
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f64, f64::max)
+    }
+
+    fn assert_orthonormal(m: DMat3) {
+        let identity = m * m.transpose();
+        let expected = DMat3::IDENTITY;
+        for col in 0..3 {
+            for row in 0..3 {
+                assert!(
+                    (identity.col(col)[row] - expected.col(col)[row]).abs() < 1e-10,
+                    "matrix is not orthonormal: {identity:?}"
+                );
+            }
+        }
+        assert!(
+            (m.determinant() - 1.0).abs() < 1e-10,
+            "rotation matrix determinant should be +1, got {}",
+            m.determinant()
+        );
+    }
+
+    #[test]
+    fn planet_visual_radius_scales_with_body_size() {
+        let universe = test_universe();
+        let moon = &universe.systems[0].planets[5];
+        let terran = &universe.systems[0].planets[1];
+        let gas_giant = &universe.systems[0].planets[4];
+
+        let r_moon = planet_visual_radius_au(moon);
+        let r_terran = planet_visual_radius_au(terran);
+        let r_gas = planet_visual_radius_au(gas_giant);
+        assert!(r_moon.is_finite() && r_moon > 0.0);
+        assert!(r_terran.is_finite() && r_terran > 0.0);
+        assert!(r_gas.is_finite() && r_gas > 0.0);
+        assert!(r_moon < r_terran, "moon should render smaller than terran");
+        assert!(
+            r_terran < r_gas,
+            "terran should render smaller than gas giant"
+        );
+
+        let expected_terran = (terran.radius_km / 6_371.0_f64).powf(0.45) * 0.022;
+        assert!((r_terran - expected_terran).abs() < 1e-12);
+    }
+
+    #[test]
+    fn planet_rotation_matrix_is_orthonormal_and_deterministic() {
+        let mut planet = test_universe().systems[0].planets[1].clone();
+        planet.seed = 0;
+        planet.axial_tilt = 0.0;
+        planet.rotation_speed = 1.0;
+
+        let at_zero = planet_rotation_mat3_d(&planet, 0.0);
+        assert!(max_abs(at_zero - DMat3::IDENTITY) < 1e-12);
+        assert_orthonormal(at_zero);
+
+        let quarter_turn = planet_rotation_mat3_d(&planet, std::f64::consts::FRAC_PI_2);
+        assert_orthonormal(quarter_turn);
+        let rotated_x = quarter_turn * DVec3::X;
+        assert!((rotated_x.length() - 1.0).abs() < 1e-12);
+        assert!((rotated_x - DVec3::X).length() > 0.5);
+
+        let tilted: PlanetDef = {
+            let mut p = planet.clone();
+            p.axial_tilt = 0.4;
+            p
+        };
+        let m_tilted = planet_rotation_mat3_d(&tilted, 2.5);
+        assert_orthonormal(m_tilted);
+        assert!(max_abs(m_tilted - planet_rotation_mat3_d(&tilted, 2.5)) < 1e-15);
+        assert!(max_abs(m_tilted - planet_rotation_mat3_d(&planet, 2.5)) > 1e-3);
+    }
 }

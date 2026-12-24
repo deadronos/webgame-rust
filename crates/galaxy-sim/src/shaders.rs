@@ -5,7 +5,6 @@
 /// - Distant planets, gas giants, clouds, planetary rings (with eclipse shadow)
 /// - Adaptive f64-precision quadtree planetary terrain (all 7 archetypes + oceans + cities + lava + aerial haze)
 /// - HDR Bloom bright-pass, separable Gaussian blur, and ACES Filmic composite
-
 pub const GALAXY_STAR_VS: &str = r#"#version 300 es
 precision highp float;
 

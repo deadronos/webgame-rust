@@ -13,6 +13,12 @@ use crate::camera::{CameraController, CinematicScene, all_scene_summaries};
 use crate::renderer::Renderer;
 use crate::universe::GalaxyUniverse;
 
+#[cfg(test)]
+pub(crate) fn test_universe() -> &'static GalaxyUniverse {
+    static UNIVERSE: std::sync::OnceLock<GalaxyUniverse> = std::sync::OnceLock::new();
+    UNIVERSE.get_or_init(|| GalaxyUniverse::generate(2026_1224))
+}
+
 /// Primary WebAssembly handle exposed to TypeScript 7.
 #[wasm_bindgen]
 pub struct GalaxyEngine {
@@ -92,7 +98,8 @@ impl GalaxyEngine {
     }
 
     pub fn start_cinematic(&mut self, scene_id: u32) {
-        self.camera.start_cinematic(CinematicScene::from_id(scene_id));
+        self.camera
+            .start_cinematic(CinematicScene::from_id(scene_id));
     }
 
     pub fn exit_cinematic(&mut self) {

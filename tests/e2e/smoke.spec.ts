@@ -1,0 +1,247 @@
+import { expect, test, type Page } from "@playwright/test";
+
+interface CanvasProbe {
+  readonly width: number;
+  readonly height: number;
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  readonly contextLost: boolean;
+  readonly glVersion: string | null;
+  readonly glRenderer: string | null;
+  readonly nonBlackSamples: number;
+  readonly totalSamples: number;
+  readonly maxLuminance: number;
+  readonly glError: number;
+}
+
+async function probeCanvas(page: Page): Promise<CanvasProbe> {
+  return await page.evaluate(
+    () =>
+      new Promise<CanvasProbe>((resolve) => {
+        requestAnimationFrame(() => {
+          const canvas = document.querySelector<HTMLCanvasElement>("#galaxy-canvas");
+          if (!canvas) {
+            throw new Error("Missing #galaxy-canvas");
+          }
+          const gl = canvas.getContext("webgl2");
+          if (!gl) {
+            throw new Error("WebGL2 context unavailable on #galaxy-canvas");
+          }
+
+          const width = canvas.width;
+          const height = canvas.height;
+          const pixels = new Uint8Array(width * height * 4);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+
+          let nonBlackSamples = 0;
+          let totalSamples = 0;
+          let maxLuminance = 0;
+          const pixelCount = width * height;
+          const stride = Math.max(1, Math.floor(pixelCount / 20_000));
+          for (let pixel = 0; pixel < pixelCount; pixel += stride) {
+            const offset = pixel * 4;
+            const r = pixels[offset] ?? 0;
+            const g = pixels[offset + 1] ?? 0;
+            const b = pixels[offset + 2] ?? 0;
+            const lum = (r + g + b) / 3;
+            if (lum > 3) {
+              nonBlackSamples += 1;
+            }
+            if (lum > maxLuminance) {
+              maxLuminance = lum;
+            }
+            totalSamples += 1;
+          }
+
+          resolve({
+            width,
+            height,
+            clientWidth: canvas.clientWidth,
+            clientHeight: canvas.clientHeight,
+            contextLost: gl.isContextLost(),
+            glVersion: gl.getParameter(gl.VERSION) as string | null,
+            glRenderer: gl.getParameter(gl.RENDERER) as string | null,
+            nonBlackSamples,
+            totalSamples,
+            maxLuminance,
+            glError: gl.getError(),
+          });
+        });
+      }),
+  );
+}
+
+async function expectRenderedCanvas(page: Page, label: string): Promise<CanvasProbe> {
+  await expect
+    .poll(
+      async () => {
+        const probe = await probeCanvas(page);
+        return probe.nonBlackSamples;
+      },
+      { message: `canvas should draw visible pixels (${label})`, timeout: 15_000 },
+    )
+    .toBeGreaterThan(50);
+
+  const probe = await probeCanvas(page);
+  expect(probe.contextLost, `WebGL2 context lost (${label})`).toBe(false);
+  expect(probe.glVersion, `WebGL2 version (${label})`).toContain("WebGL 2.0");
+  expect(probe.width, `canvas backing width (${label})`).toBeGreaterThan(100);
+  expect(probe.height, `canvas backing height (${label})`).toBeGreaterThan(100);
+  expect(probe.glError, `unexpected gl error (${label})`).toBe(0);
+  expect(probe.maxLuminance, `canvas should not be uniformly dark (${label})`).toBeGreaterThan(10);
+  return probe;
+}
+
+test("loads, renders WebGL2, and exercises the flight deck controls", async ({ page }) => {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const failedRequests: string[] = [];
+
+  page.on("pageerror", (error) => {
+    pageErrors.push(error.stack ?? String(error));
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      consoleErrors.push(message.text());
+    }
+  });
+  page.on("requestfailed", (request) => {
+    failedRequests.push(`${request.method()} ${request.url()} (${request.failure()?.errorText})`);
+  });
+
+  // Keep the smoke test deterministic without external network access.
+  await page.route("https://fonts.googleapis.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/css", body: "" }),
+  );
+  await page.route("https://fonts.gstatic.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "font/woff2", body: "" }),
+  );
+
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+
+  // App bootstrap: no error banner and live telemetry populated from Rust/WASM.
+  await expect(page.locator("#error-banner")).toBeHidden();
+  await expect(page.locator("#metric-altitude")).not.toHaveText("—", { timeout: 15_000 });
+  await expect(page.locator("#target-title")).not.toHaveText("");
+  await expect(page.locator(".scene-card")).toHaveCount(7);
+  await expect(page.locator(".system-block")).toHaveCount(5);
+
+  const initialProbe = await expectRenderedCanvas(page, "initial galaxy");
+  expect(initialProbe.width).toBe(initialProbe.clientWidth);
+  expect(initialProbe.height).toBe(initialProbe.clientHeight);
+
+  // Zoom presets. Software WebGL2 rendering in CI can be slow (the client clamps dt to 0.08s),
+  // so assert each preset enters the Rust-backed warp state instead of waiting for the full
+  // multi-second warp animation to complete.
+  const exerciseZoomPreset = async (zoom: string, label: string): Promise<void> => {
+    await page.locator(`.scale-panel [data-zoom='${zoom}']`).click();
+    await expect(page.locator("#a11y-status")).toHaveText(`Zooming to ${label} scale`);
+    await expect(page.locator("#cinematic-caption")).toContainText("Warping to", {
+      timeout: 15_000,
+    });
+    await expect(page.locator("#cinematic-caption")).toContainText("Helios Prime / Aurelia Prime");
+  };
+  await exerciseZoomPreset("0", "Surface");
+  await exerciseZoomPreset("1", "Orbit");
+  await exerciseZoomPreset("3", "Galaxy");
+  await expectRenderedCanvas(page, "after zoom preset");
+
+  // Scene switch via the toolbar.
+  await page.locator("#btn-next-scene").click();
+  await expect(page.locator("#btn-cinematic")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#cinematic-caption")).toContainText("Aurelia Prime", {
+    timeout: 15_000,
+  });
+  await expect(page.locator(".scene-card[data-scene-id='1']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#a11y-status")).toContainText("Started cinematic:");
+
+  // Pause and orbit toggles.
+  await page.locator("#btn-pause").click();
+  await expect(page.locator("#btn-pause")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#btn-pause")).toHaveText("Resume");
+  await expect(page.locator("#a11y-status")).toHaveText("Orbital simulation paused");
+  await page.locator("#btn-pause").click();
+  await expect(page.locator("#btn-pause")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#btn-pause")).toHaveText("Pause");
+
+  await page.locator("#btn-orbits").click();
+  await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs hidden");
+  await page.locator("#btn-orbits").click();
+  await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs shown");
+
+  // Controls dialog sliders.
+  await page.locator("#btn-settings").click();
+  await expect(page.locator("#controls-dialog")).toBeVisible();
+  await page.locator("#slider-timescale").evaluate((element) => {
+    const input = element as HTMLInputElement;
+    input.value = "12.5";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.locator("#out-timescale")).toHaveText("12.5×");
+  await page.locator("#slider-bloom").evaluate((element) => {
+    const input = element as HTMLInputElement;
+    input.value = "0.8";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.locator("#out-bloom")).toHaveText("0.80");
+  await page.locator("#controls-dialog .icon-close").click();
+  await expect(page.locator("#controls-dialog")).toBeHidden();
+
+  // HUD hide/show via button and keyboard shortcut.
+  await page.locator("#btn-hide-hud").click();
+  await expect(page.locator("#hud-root")).toBeHidden();
+  await expect(page.locator("#hud-restore-btn")).toBeVisible();
+  await page.locator("#hud-restore-btn").click();
+  await expect(page.locator("#hud-root")).toBeVisible();
+  await expect(page.locator("#hud-restore-btn")).toBeHidden();
+  await page.keyboard.press("h");
+  await expect(page.locator("#hud-root")).toBeHidden();
+  await page.keyboard.press("h");
+  await expect(page.locator("#hud-root")).toBeVisible();
+
+  // Resize: canvas backing store tracks CSS size and keeps rendering.
+  await page.setViewportSize({ width: 640, height: 420 });
+  await expect
+    .poll(
+      async () => {
+        const probe = await probeCanvas(page);
+        return (
+          probe.width === probe.clientWidth &&
+          probe.height === probe.clientHeight &&
+          probe.clientWidth === 640 &&
+          probe.clientHeight === 420
+        );
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  await expectRenderedCanvas(page, "after resize");
+
+  // Dispose path: beforeunload handler frees WASM resources and stops the RAF loop.
+  const rafCountBeforeDispose = await page.evaluate(() => {
+    const state = window as unknown as { aetherRafCount: number };
+    state.aetherRafCount = 0;
+    const original = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback: FrameRequestCallback): number => {
+      state.aetherRafCount += 1;
+      return original(callback);
+    };
+    window.dispatchEvent(new Event("beforeunload"));
+    return state.aetherRafCount;
+  });
+  await page.waitForTimeout(350);
+  const rafCountAfterWait = await page.evaluate(
+    () => (window as unknown as { aetherRafCount: number }).aetherRafCount,
+  );
+  expect(rafCountAfterWait).toBe(rafCountBeforeDispose);
+  await expect(page.locator("#error-banner")).toBeHidden();
+
+  expect(failedRequests, "failed network requests").toEqual([]);
+  expect(consoleErrors, "console errors").toEqual([]);
+  expect(pageErrors, "uncaught page errors").toEqual([]);
+});

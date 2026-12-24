@@ -2,5 +2,7 @@ node_modules/
 dist/
 target/
 src/wasm-pkg/
+test-results/
+playwright-report/
 .DS_Store
 *.log

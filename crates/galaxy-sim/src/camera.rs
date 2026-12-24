@@ -51,11 +51,17 @@ impl CinematicScene {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::GrandOdyssey => "Seamless plunge from 95,000 ly down to Aurelia's sunlit ridges & beyond",
-            Self::AureliaCanyon => "Low-altitude golden-hour swoop across Alpine peaks & coastal oceans",
+            Self::GrandOdyssey => {
+                "Seamless plunge from 95,000 ly down to Aurelia's sunlit ridges & beyond"
+            }
+            Self::AureliaCanyon => {
+                "Low-altitude golden-hour swoop across Alpine peaks & coastal oceans"
+            }
             Self::BorealisRings => "Glacial canyon skim beneath towering icy planetary rings",
             Self::PyrosMagma => "Volcanic flyover skimming molten calderas & obsidian ridges",
-            Self::TitanisMoonrise => "Cratered moon horizon skim with giant ringed Hyperion overhead",
+            Self::TitanisMoonrise => {
+                "Cratered moon horizon skim with giant ringed Hyperion overhead"
+            }
             Self::VesperaBiolum => "Twilight glide over glowing cyan alien valleys & violet seas",
             Self::GalaxyPanorama => "High-altitude sweep above 110,000 spiral-arm stars & nebulae",
         }
@@ -296,7 +302,13 @@ impl CameraController {
         }
     }
 
-    pub fn warp_to(&mut self, system_index: usize, planet_index: usize, dest_alt_radii: f64, universe: &GalaxyUniverse) {
+    pub fn warp_to(
+        &mut self,
+        system_index: usize,
+        planet_index: usize,
+        dest_alt_radii: f64,
+        universe: &GalaxyUniverse,
+    ) {
         let sys_idx = system_index.min(universe.systems.len().saturating_sub(1));
         let p_idx = planet_index.min(universe.systems[sys_idx].planets.len().saturating_sub(1));
 
@@ -372,7 +384,8 @@ impl CameraController {
         self.take_manual_control();
         if right_button {
             // Pitch horizon look angle when skimming over surfaces
-            self.target_horizon_pitch = (self.target_horizon_pitch - dy * 0.0045).clamp(-0.15, 1.48);
+            self.target_horizon_pitch =
+                (self.target_horizon_pitch - dy * 0.0045).clamp(-0.15, 1.48);
             self.target_yaw += dx * 0.003;
             return;
         }
@@ -431,11 +444,13 @@ impl CameraController {
 
         if (self.key_mask & 1) != 0 {
             // W: zoom in / move forward
-            self.target_alt_radii = (self.target_alt_radii * (-1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+            self.target_alt_radii =
+                (self.target_alt_radii * (-1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
         }
         if (self.key_mask & 2) != 0 {
             // S: zoom out / pull back
-            self.target_alt_radii = (self.target_alt_radii * (1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
+            self.target_alt_radii =
+                (self.target_alt_radii * (1.35 * boost * dt).exp()).clamp(0.0035, 42_000.0);
         }
         if (self.key_mask & 4) != 0 {
             // A: glide left
@@ -447,11 +462,13 @@ impl CameraController {
         }
         if (self.key_mask & 16) != 0 {
             // Q: glide south / pitch down
-            self.target_pitch = (self.target_pitch - surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
+            self.target_pitch =
+                (self.target_pitch - surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
         }
         if (self.key_mask & 32) != 0 {
             // E: glide north / pitch up
-            self.target_pitch = (self.target_pitch + surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
+            self.target_pitch =
+                (self.target_pitch + surface_ang_speed * 0.7 * dt).clamp(-1.48, 1.48);
         }
 
         let smooth = 1.0 - (-9.5 * dt).exp();
@@ -564,14 +581,16 @@ impl CameraController {
                 self.system_index = 0;
                 self.planet_index = 5;
                 self.cinematic_caption =
-                    "Titanis · Cratered horizon skim with giant ringed Hyperion towering overhead".into();
+                    "Titanis · Cratered horizon skim with giant ringed Hyperion towering overhead"
+                        .into();
                 self.eval_moonrise_flyover(universe, t, dt);
             }
             CinematicScene::VesperaBiolum => {
                 self.system_index = 1;
                 self.planet_index = 0;
                 self.cinematic_caption =
-                    "Vespera II · Crossing the violet dusk terminator into glowing bio-valleys".into();
+                    "Vespera II · Crossing the violet dusk terminator into glowing bio-valleys"
+                        .into();
                 self.eval_surface_flyover(universe, t, dt, 0.0054, -0.05, 0.016, 0.030, -0.15);
             }
             CinematicScene::GalaxyPanorama => {
@@ -641,13 +660,29 @@ impl CameraController {
 
             let fly_alt = (1.65_f64.ln() * (1.0 - u) + 0.0052_f64.ln() * u).exp();
             let look_horizon = smoothstep(0.25, 0.95, u);
-            self.eval_surface_descent_blend(universe, cycle - 20.0, dt, fly_alt, look_horizon, 0.16);
+            self.eval_surface_descent_blend(
+                universe,
+                cycle - 20.0,
+                dt,
+                fly_alt,
+                look_horizon,
+                0.16,
+            );
         } else if cycle < 52.0 {
             self.system_index = 0;
             self.planet_index = 1;
             self.cinematic_caption =
                 "Aurelia Prime · Low-altitude sunset ridge & archipelago flyover".into();
-            self.eval_surface_flyover(universe, cycle - 20.0, dt, 0.0052, 0.16, 0.016, 0.032, -0.15);
+            self.eval_surface_flyover(
+                universe,
+                cycle - 20.0,
+                dt,
+                0.0052,
+                0.16,
+                0.016,
+                0.032,
+                -0.15,
+            );
         } else if cycle < 72.0 {
             self.system_index = 0;
             self.planet_index = 3;
@@ -659,7 +694,16 @@ impl CameraController {
             self.planet_index = 0;
             self.cinematic_caption =
                 "Pyros IV · Banking across glowing molten lava calderas & obsidian peaks".into();
-            self.eval_surface_flyover(universe, cycle - 72.0, dt, 0.0055, 0.06, 0.017, 0.035, -0.17);
+            self.eval_surface_flyover(
+                universe,
+                cycle - 72.0,
+                dt,
+                0.0055,
+                0.06,
+                0.017,
+                0.035,
+                -0.17,
+            );
         } else if cycle < 108.0 {
             self.system_index = 0;
             self.planet_index = 5;
@@ -670,8 +714,18 @@ impl CameraController {
             self.system_index = 1;
             self.planet_index = 0;
             self.cinematic_caption =
-                "Cygnus Vela / Vespera II · Twilight glide over bioluminescent alien canyons".into();
-            self.eval_surface_flyover(universe, cycle - 108.0, dt, 0.0054, -0.05, 0.016, 0.030, -0.15);
+                "Cygnus Vela / Vespera II · Twilight glide over bioluminescent alien canyons"
+                    .into();
+            self.eval_surface_flyover(
+                universe,
+                cycle - 108.0,
+                dt,
+                0.0054,
+                -0.05,
+                0.016,
+                0.030,
+                -0.15,
+            );
         }
     }
 
@@ -697,7 +751,11 @@ impl CameraController {
             self.gimbal_up = desired_up.normalize();
         } else {
             // Asymmetric altitude damping: climb smoothly for ridges, float gently over valleys
-            let alt_rate = if desired_r > self.gimbal_radius { 2.0 } else { 0.45 };
+            let alt_rate = if desired_r > self.gimbal_radius {
+                2.0
+            } else {
+                0.45
+            };
             let alpha_r = 1.0 - (-alt_rate * dt).exp();
             self.gimbal_radius += (desired_r - self.gimbal_radius) * alpha_r;
             // Never clip into terrain beneath us
@@ -705,13 +763,17 @@ impl CameraController {
 
             // Smooth camera gimbal orientation (zero terrain-frequency jitter!)
             let alpha_rot = 1.0 - (-2.8 * dt).exp();
-            self.gimbal_forward = (self.gimbal_forward + (desired_forward - self.gimbal_forward) * alpha_rot)
+            self.gimbal_forward = (self.gimbal_forward
+                + (desired_forward - self.gimbal_forward) * alpha_rot)
                 .normalize_or_zero();
-            self.gimbal_up = (self.gimbal_up + (desired_up - self.gimbal_up) * alpha_rot)
-                .normalize_or_zero();
+            self.gimbal_up =
+                (self.gimbal_up + (desired_up - self.gimbal_up) * alpha_rot).normalize_or_zero();
         }
 
-        let right = self.gimbal_forward.cross(self.gimbal_up).normalize_or_zero();
+        let right = self
+            .gimbal_forward
+            .cross(self.gimbal_up)
+            .normalize_or_zero();
         let up = right.cross(self.gimbal_forward).normalize_or_zero();
 
         self.cam_rel_planet = dir_now * self.gimbal_radius;
@@ -740,7 +802,11 @@ impl CameraController {
         let sun_world = (-p_pos).normalize_or_zero();
         let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
 
-        let ref_up = if sun_world.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let ref_up = if sun_world.y.abs() > 0.9 {
+            DVec3::X
+        } else {
+            DVec3::Y
+        };
         let e1 = sun_world.cross(ref_up).normalize();
         let e2 = e1.cross(sun_world).normalize();
 
@@ -767,7 +833,8 @@ impl CameraController {
         // Pure mathematical tangent direction on the unit sphere (ZERO high-frequency terrain pitch noise!)
         let up_radial = dir_now;
         let tangent = (dir_ahead - up_radial * dir_ahead.dot(up_radial)).normalize();
-        let desired_forward = (tangent * pitch_down_rad.cos() + up_radial * pitch_down_rad.sin()).normalize();
+        let desired_forward =
+            (tangent * pitch_down_rad.cos() + up_radial * pitch_down_rad.sin()).normalize();
 
         let right_base = desired_forward.cross(up_radial).normalize();
         let up_base = right_base.cross(desired_forward).normalize();
@@ -801,7 +868,11 @@ impl CameraController {
         let sun_world = (-p_pos).normalize_or_zero();
         let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
 
-        let ref_up = if sun_world.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let ref_up = if sun_world.y.abs() > 0.9 {
+            DVec3::X
+        } else {
+            DVec3::Y
+        };
         let e1 = sun_world.cross(ref_up).normalize();
         let e2 = e1.cross(sun_world).normalize();
 
@@ -819,7 +890,8 @@ impl CameraController {
         let tangent = (dir_ahead - up_radial * dir_ahead.dot(up_radial)).normalize();
         let flyover_fwd = (tangent * (-0.15_f64).cos() + up_radial * (-0.15_f64).sin()).normalize();
         let orbital_fwd = -up_radial;
-        let desired_forward = (orbital_fwd * (1.0 - horizon_blend) + flyover_fwd * horizon_blend).normalize();
+        let desired_forward =
+            (orbital_fwd * (1.0 - horizon_blend) + flyover_fwd * horizon_blend).normalize();
 
         let up_hint = if horizon_blend < 0.2 {
             DVec3::Y
@@ -906,7 +978,11 @@ impl CameraController {
             .unwrap_or(DVec3::ZERO);
 
         let to_giant = (parent_pos - moon_pos).normalize_or_zero();
-        let ref_up = if to_giant.y.abs() > 0.9 { DVec3::X } else { DVec3::Y };
+        let ref_up = if to_giant.y.abs() > 0.9 {
+            DVec3::X
+        } else {
+            DVec3::Y
+        };
         let side = to_giant.cross(ref_up).normalize();
         let up_plane = side.cross(to_giant).normalize();
 
@@ -916,7 +992,8 @@ impl CameraController {
         let r_ground = surface_radius_norm(moon, rot_d.transpose() * limb_dir);
         let desired_r = r_ground + 0.014;
 
-        let desired_forward = (to_giant * 0.94 + up_plane * 0.12 + side * (sweep * 0.18)).normalize();
+        let desired_forward =
+            (to_giant * 0.94 + up_plane * 0.12 + side * (sweep * 0.18)).normalize();
         let right = desired_forward.cross(limb_dir).normalize();
         let desired_up = right.cross(desired_forward).normalize();
 
@@ -1035,7 +1112,8 @@ impl CameraController {
 
         let log_min = 0.0035_f64.ln();
         let log_max = 38_000.0_f64.ln();
-        let zoom_progress = ((self.alt_radii.clamp(0.0035, 38_000.0).ln() - log_min) / (log_max - log_min))
+        let zoom_progress = ((self.alt_radii.clamp(0.0035, 38_000.0).ln() - log_min)
+            / (log_max - log_min))
             .clamp(0.0, 1.0);
 
         let mode_str = match self.mode {
@@ -1066,7 +1144,11 @@ impl CameraController {
             } else if self.mode == CameraMode::Warp {
                 format!("Warping to {} / {}", sys.name, planet.name)
             } else {
-                format!("Free Flight · {} ({})", planet.name, planet.archetype.label())
+                format!(
+                    "Free Flight · {} ({})",
+                    planet.name,
+                    planet.archetype.label()
+                )
             },
             time_scale: self.time_scale,
             paused: self.paused,
@@ -1089,4 +1171,658 @@ fn compute_min_clearance(planet: &PlanetDef, sim_time: f64, world_dir: DVec3) ->
     let rot_d = planet_rotation_mat3_d(planet, sim_time);
     let ground_r = surface_radius_norm(planet, rot_d.transpose() * world_dir);
     (ground_r - 1.0) + 0.0038
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::renderer::planet_visual_radius_au;
+    use crate::test_universe;
+
+    fn assert_unit(v: DVec3, label: &str) {
+        assert!(v.is_finite(), "{label} is not finite: {v:?}");
+        assert!(
+            (v.length() - 1.0).abs() < 1e-9,
+            "{label} should be unit length, got {}",
+            v.length()
+        );
+    }
+
+    fn assert_camera_basis(c: &CameraController) {
+        assert_unit(c.cam_forward, "cam_forward");
+        assert_unit(c.cam_up, "cam_up");
+        assert_unit(c.cam_right, "cam_right");
+        assert!(c.cam_forward.dot(c.cam_up).abs() < 1e-9);
+        assert!(c.cam_forward.dot(c.cam_right).abs() < 1e-9);
+        assert!(c.cam_up.dot(c.cam_right).abs() < 1e-9);
+        assert!(
+            (c.cam_forward.cross(c.cam_up) - c.cam_right).length() < 1e-9,
+            "camera basis should be right-handed"
+        );
+    }
+
+    fn manual_camera(system_index: usize, planet_index: usize, alt_radii: f64) -> CameraController {
+        let mut c = CameraController::new();
+        c.take_manual_control();
+        c.mode = CameraMode::Manual;
+        c.warp = None;
+        c.system_index = system_index;
+        c.planet_index = planet_index;
+        c.sim_time = 0.0;
+        c.real_time = 0.0;
+        c.alt_radii = alt_radii;
+        c.target_alt_radii = alt_radii;
+        let dir = spherical_dir(0.35, 0.2);
+        c.cam_rel_planet = dir * (1.0 + alt_radii);
+        c.apply_spherical_pose(dir, 1.0 + alt_radii, 0.0, 0.0);
+        c
+    }
+
+    #[test]
+    fn scene_catalog_matches_enum() {
+        let scenes = all_scene_summaries();
+        assert_eq!(scenes.len(), 7);
+        let expected = [
+            CinematicScene::GrandOdyssey,
+            CinematicScene::AureliaCanyon,
+            CinematicScene::BorealisRings,
+            CinematicScene::PyrosMagma,
+            CinematicScene::TitanisMoonrise,
+            CinematicScene::VesperaBiolum,
+            CinematicScene::GalaxyPanorama,
+        ];
+        for (idx, (scene, expected_scene)) in scenes.iter().zip(expected).enumerate() {
+            assert_eq!(scene.id, idx as u32);
+            assert_eq!(scene.name, expected_scene.label());
+            assert_eq!(scene.description, expected_scene.description());
+            assert!(!scene.name.is_empty());
+            assert!(!scene.description.is_empty());
+            assert_eq!(CinematicScene::from_id(idx as u32), expected_scene);
+        }
+        assert_eq!(
+            CinematicScene::from_id(999),
+            CinematicScene::GalaxyPanorama,
+            "out-of-range scene ids should clamp to the panorama"
+        );
+
+        let mut names: Vec<&str> = scenes.iter().map(|s| s.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), scenes.len());
+    }
+
+    #[test]
+    fn new_camera_starts_in_grand_odyssey_cinematic() {
+        let c = CameraController::new();
+        assert_eq!(c.mode, CameraMode::Cinematic);
+        assert_eq!(c.cinematic_scene, CinematicScene::GrandOdyssey);
+        assert_eq!(c.system_index, 0);
+        assert_eq!(c.planet_index, 1);
+        assert!((c.alt_radii - 32_000.0).abs() < 1e-9);
+        assert!(c.target_alt_radii > 30_000.0);
+        assert_eq!(c.cinematic_caption, CinematicScene::GrandOdyssey.label());
+        assert!(c.warp.is_none());
+        assert!(c.show_orbits);
+        assert!(!c.paused);
+        assert!((c.time_scale - 1.0).abs() < 1e-12);
+        assert!((c.bloom_strength - 0.42).abs() < 1e-6);
+        assert_eq!(c.key_mask, 0);
+        assert!(c.warp.is_none());
+    }
+
+    #[test]
+    fn start_cinematic_selects_scene_targets() {
+        let expected = [
+            (CinematicScene::GrandOdyssey, 0usize, 1usize),
+            (CinematicScene::AureliaCanyon, 0, 1),
+            (CinematicScene::BorealisRings, 0, 3),
+            (CinematicScene::PyrosMagma, 0, 0),
+            (CinematicScene::TitanisMoonrise, 0, 5),
+            (CinematicScene::VesperaBiolum, 1, 0),
+            (CinematicScene::GalaxyPanorama, 0, 1),
+        ];
+        for (scene, system, planet) in expected {
+            let mut c = CameraController::new();
+            c.start_cinematic(scene);
+            assert_eq!(c.mode, CameraMode::Cinematic);
+            assert_eq!(c.cinematic_scene, scene);
+            assert_eq!(c.system_index, system);
+            assert_eq!(c.planet_index, planet);
+            assert_eq!(c.cinematic_caption, scene.label());
+            assert!(c.cinematic_time.abs() < 1e-12);
+            assert!(c.warp.is_none());
+            assert!(!c.gimbal_active);
+        }
+    }
+
+    #[test]
+    fn take_manual_control_syncs_orbit_state_without_nan() {
+        let mut c = CameraController::new();
+        c.cam_rel_planet = DVec3::new(3.0, 4.0, 0.0);
+        c.cam_forward = DVec3::NEG_Z;
+        c.take_manual_control();
+        assert_eq!(c.mode, CameraMode::Manual);
+        assert!(c.warp.is_none());
+        assert!((c.alt_radii - 4.0).abs() < 1e-9);
+        assert!((c.target_alt_radii - c.alt_radii).abs() < 1e-12);
+        assert!((c.pitch - 0.8_f64.asin()).abs() < 1e-9);
+        assert!(c.yaw.abs() < 1e-9);
+        assert!((c.horizon_pitch - c.target_horizon_pitch).abs() < 1e-12);
+        assert!(c.horizon_pitch.is_finite());
+        assert!(c.horizon_pitch >= 0.0 && c.horizon_pitch <= 1.38);
+        assert!(c.roll.abs() < 1e-12);
+
+        // Calling again from manual mode must not overwrite user state.
+        c.target_yaw = 0.123;
+        c.take_manual_control();
+        assert!((c.target_yaw - 0.123).abs() < 1e-12);
+
+        // Degenerate/tiny camera vectors clamp to the near-surface minimum.
+        let mut near = CameraController::new();
+        near.cam_rel_planet = DVec3::new(0.4, 0.0, 0.0);
+        near.take_manual_control();
+        assert!(near.alt_radii >= 0.002 - 1e-12);
+        assert!(near.pitch.is_finite() && near.yaw.is_finite());
+    }
+
+    #[test]
+    fn zoom_presets_warp_to_expected_altitudes() {
+        let universe = test_universe();
+        for level in 0..=3u32 {
+            for (planet_index, expected_alt) in [
+                (1usize, [0.012, 2.1, 95.0, 29_000.0][level as usize]),
+                (4usize, [0.85, 2.1, 95.0, 29_000.0][level as usize]),
+            ] {
+                let mut c = CameraController::new();
+                c.take_manual_control();
+                c.system_index = 0;
+                c.planet_index = planet_index;
+                c.alt_radii = 10.0;
+                c.zoom_to_preset(level, universe);
+                assert_eq!(c.mode, CameraMode::Warp);
+                let warp = c.warp.as_ref().expect("zoom preset should start a warp");
+                assert_eq!(warp.from_system, 0);
+                assert_eq!(warp.from_planet, planet_index);
+                assert_eq!(warp.to_system, 0);
+                assert_eq!(warp.to_planet, planet_index);
+                assert!((warp.to_alt - expected_alt).abs() < 1e-9);
+                assert!((warp.duration - 2.4).abs() < 1e-9);
+                assert!((warp.peak_alt - 10.0_f64.max(expected_alt)).abs() < 1e-9);
+            }
+        }
+
+        // Unknown levels fall back to the galaxy preset.
+        let mut c = CameraController::new();
+        c.take_manual_control();
+        c.system_index = 0;
+        c.planet_index = 1;
+        c.zoom_to_preset(42, universe);
+        let warp = c.warp.as_ref().expect("preset should start warp");
+        assert!((warp.to_alt - 29_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pointer_and_wheel_input_maps_to_camera_targets() {
+        let mut c = CameraController::new();
+        c.take_manual_control();
+        c.alt_radii = 10.0;
+        c.target_horizon_pitch = 0.4;
+        c.target_yaw = 0.2;
+        c.target_pitch = 0.1;
+        c.on_pointer_drag(100.0, 50.0, false);
+        assert_eq!(c.mode, CameraMode::Manual);
+        let scale = 10.0 / (10.0 + 0.35);
+        assert!((c.target_yaw - (0.2 + 100.0 * 0.0052 * scale)).abs() < 1e-12);
+        assert!((c.target_pitch - (0.1 + 50.0 * 0.0048 * scale)).abs() < 1e-12);
+        assert!((c.target_horizon_pitch - 0.4).abs() < 1e-12);
+
+        // Right drag tilts the horizon instead of changing pitch.
+        let pitch_before = c.target_pitch;
+        let yaw_before = c.target_yaw;
+        c.on_pointer_drag(100.0, 100.0, true);
+        assert!((c.target_pitch - pitch_before).abs() < 1e-12);
+        assert!((c.target_yaw - (yaw_before + 0.3)).abs() < 1e-12);
+        assert!((c.target_horizon_pitch - (0.4 - 0.45)).abs() < 1e-12);
+        c.on_pointer_drag(0.0, 100_000.0, true);
+        assert!((c.target_horizon_pitch + 0.15).abs() < 1e-12);
+
+        // Pitch clamps at the poles.
+        c.target_pitch = 0.0;
+        c.alt_radii = 10_000.0;
+        c.on_pointer_drag(0.0, 100_000.0, false);
+        assert!(c.target_pitch <= 1.48 + 1e-12);
+        c.on_pointer_drag(0.0, -200_000.0, false);
+        assert!(c.target_pitch >= -1.48 - 1e-12);
+
+        // Logarithmic wheel zoom.
+        let mut z = CameraController::new();
+        z.take_manual_control();
+        z.target_alt_radii = 10.0;
+        z.on_wheel(100.0);
+        assert!((z.target_alt_radii - 10.0 * (100.0_f64 * 0.00145).exp()).abs() < 1e-9);
+        let zoomed_in = z.target_alt_radii;
+        z.on_wheel(-100.0);
+        assert!((z.target_alt_radii - zoomed_in * (-100.0_f64 * 0.00145).exp()).abs() < 1e-9);
+        for _ in 0..20 {
+            z.on_wheel(100_000.0);
+        }
+        assert!((z.target_alt_radii - 42_000.0).abs() < 1e-9);
+        for _ in 0..40 {
+            z.on_wheel(-100_000.0);
+        }
+        assert!((z.target_alt_radii - 0.0035).abs() < 1e-12);
+    }
+
+    #[test]
+    fn key_bits_update_mask_and_leave_cinematic() {
+        let mut c = CameraController::new();
+        c.set_key(1, true);
+        assert_eq!(c.mode, CameraMode::Manual);
+        assert_eq!(c.key_mask, 1);
+        c.set_key(64, true);
+        assert_eq!(c.key_mask, 1 | 64);
+        c.set_key(1, false);
+        assert_eq!(c.key_mask, 64);
+        c.set_key(64, false);
+        assert_eq!(c.key_mask, 0);
+        // Releasing an unpressed key is harmless.
+        c.set_key(8, false);
+        assert_eq!(c.key_mask, 0);
+    }
+
+    #[test]
+    fn manual_key_controls_adjust_targets_and_boost() {
+        let universe = test_universe();
+        let mut c = manual_camera(0, 1, 10.0);
+        let dt = 0.05_f64;
+
+        c.set_key(1, true); // W
+        c.update(dt, universe);
+        let expected_w = 10.0 * (-1.35 * dt).exp();
+        assert!((c.target_alt_radii - expected_w).abs() < 1e-9);
+        c.set_key(1, false);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        c.set_key(2, true); // S
+        c.update(dt, universe);
+        assert!((c.target_alt_radii - 10.0 * (1.35 * dt).exp()).abs() < 1e-9);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        c.set_key(1 | 64, true); // W + Shift
+        c.update(dt, universe);
+        let boosted = 10.0 * (-1.35 * 2.8 * dt).exp();
+        assert!(c.target_alt_radii < boosted * 1.001);
+        assert!((c.target_alt_radii - boosted).abs() < 1e-9);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        let yaw0 = c.target_yaw;
+        c.set_key(8, true); // D
+        c.update(dt, universe);
+        assert!(c.target_yaw > yaw0);
+        let angular_step = (10.0_f64 * 0.55).clamp(0.008, 1.35) * dt;
+        assert!((c.target_yaw - (yaw0 + angular_step)).abs() < 1e-9);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        let yaw0 = c.target_yaw;
+        c.set_key(4, true); // A
+        c.update(dt, universe);
+        assert!((c.target_yaw - (yaw0 - angular_step)).abs() < 1e-9);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        let pitch0 = c.target_pitch;
+        c.set_key(32, true); // E
+        c.update(dt, universe);
+        assert!(c.target_pitch > pitch0);
+        assert!((c.target_pitch - (pitch0 + angular_step * 0.7)).abs() < 1e-9);
+
+        let mut c = manual_camera(0, 1, 10.0);
+        let pitch0 = c.target_pitch;
+        c.set_key(16, true); // Q
+        c.update(dt, universe);
+        assert!((c.target_pitch - (pitch0 - angular_step * 0.7)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn manual_flight_respects_terrain_clearance_and_auto_horizon() {
+        let universe = test_universe();
+        let planet = &universe.systems[0].planets[1];
+        let mut c = manual_camera(0, 1, 100.0);
+        c.sim_time = 12.0;
+        c.yaw = 0.7;
+        c.target_yaw = 0.7;
+        c.pitch = 0.15;
+        c.target_pitch = 0.15;
+        c.alt_radii = 0.0001;
+        c.target_alt_radii = 0.0001;
+
+        let mut previous_alt = c.alt_radii;
+        for _ in 0..60 {
+            c.update(0.05, universe);
+            assert!(c.cam_rel_planet.is_finite());
+            assert_camera_basis(&c);
+            let radius = c.cam_rel_planet.length();
+            let dir = c.cam_rel_planet / radius;
+            let rot = planet_rotation_mat3_d(planet, c.sim_time);
+            let ground = surface_radius_norm(planet, rot.transpose() * dir);
+            let min_clearance = compute_min_clearance(planet, c.sim_time, dir);
+            assert!(
+                c.alt_radii >= min_clearance - 0.0014 - 1e-9,
+                "manual flight clipped below clearance: alt {} vs min {}",
+                c.alt_radii,
+                min_clearance
+            );
+            assert!(
+                radius >= ground + 0.002,
+                "camera radius {radius} should stay above ground {ground}"
+            );
+            assert!(c.alt_radii >= previous_alt - 1e-9);
+            previous_alt = c.alt_radii;
+        }
+        assert!(
+            c.horizon_pitch > 0.5,
+            "descending near the surface should auto-tilt toward the horizon, got {}",
+            c.horizon_pitch
+        );
+    }
+
+    #[test]
+    fn clearance_rules_match_archetypes() {
+        let universe = test_universe();
+        let gas = &universe.systems[0].planets[4];
+        assert!((compute_min_clearance(gas, 0.0, DVec3::X) - 0.25).abs() < 1e-12);
+        let terran = &universe.systems[0].planets[1];
+        let clearance = compute_min_clearance(terran, 4.0, spherical_dir(0.3, 0.2));
+        assert!(clearance.is_finite());
+        assert!(clearance > 0.0038 - 0.65 * terran.max_terrain_relief - 1e-9);
+        assert!(clearance < 0.0038 + 1.45 * terran.max_terrain_relief + 1e-9);
+    }
+
+    #[test]
+    fn warp_transitions_through_midpoint_and_finishes_in_manual() {
+        let universe = test_universe();
+        let mut c = CameraController::new();
+        c.warp_to(99, 99, 1_000.0, universe);
+        assert_eq!(c.mode, CameraMode::Warp);
+        let warp = c.warp.as_ref().expect("warp state");
+        assert_eq!(warp.to_system, universe.systems.len() - 1);
+        assert_eq!(warp.to_planet, universe.systems[4].planets.len() - 1);
+        assert!((warp.to_alt - 1_000.0).abs() < 1e-9);
+        assert!((warp.duration - 6.8).abs() < 1e-9);
+        assert!((warp.peak_alt - 24_000.0).abs() < 1e-9);
+
+        let mut saw_switch_at_midpoint = false;
+        for _ in 0..40 {
+            c.update(0.1, universe);
+            assert_camera_basis(&c);
+            assert!(c.cam_rel_planet.is_finite());
+            let switched = c.system_index == 4;
+            if !switched {
+                assert!(c.warp.as_ref().is_some_and(|w| !w.switched));
+            } else {
+                saw_switch_at_midpoint = true;
+            }
+        }
+        assert!(saw_switch_at_midpoint);
+        assert_eq!(c.mode, CameraMode::Warp);
+        assert_eq!(c.system_index, 4);
+
+        for _ in 0..40 {
+            c.update(0.1, universe);
+            assert_camera_basis(&c);
+        }
+        assert_eq!(c.mode, CameraMode::Manual);
+        assert!(c.warp.is_none());
+        assert_eq!(c.system_index, 4);
+        assert_eq!(c.planet_index, universe.systems[4].planets.len() - 1);
+        assert!((c.alt_radii - 1_000.0).abs() < 1e-3);
+        assert!((c.target_alt_radii - c.alt_radii).abs() < 1e-9);
+
+        // Clamp extreme destination altitudes.
+        let mut low = CameraController::new();
+        low.warp_to(0, 1, -100.0, universe);
+        assert!((low.warp.as_ref().unwrap().to_alt - 0.005).abs() < 1e-12);
+        let mut high = CameraController::new();
+        high.warp_to(0, 1, 1_000_000.0, universe);
+        assert!((high.warp.as_ref().unwrap().to_alt - 36_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cinematic_scenes_render_valid_poses_and_respect_clearance() {
+        let universe = test_universe();
+        let scenes = [
+            (CinematicScene::GrandOdyssey, 0usize, 1usize, false),
+            (CinematicScene::AureliaCanyon, 0, 1, true),
+            (CinematicScene::BorealisRings, 0, 3, true),
+            (CinematicScene::PyrosMagma, 0, 0, true),
+            (CinematicScene::TitanisMoonrise, 0, 5, true),
+            (CinematicScene::VesperaBiolum, 1, 0, true),
+            (CinematicScene::GalaxyPanorama, 0, 1, false),
+        ];
+        for (scene, system_index, planet_index, low_altitude) in scenes {
+            let mut c = CameraController::new();
+            c.start_cinematic(scene);
+            for _ in 0..24 {
+                c.update(0.05, universe);
+                assert!(c.cam_rel_planet.is_finite());
+                assert_camera_basis(&c);
+                assert_eq!(c.mode, CameraMode::Cinematic);
+                assert_eq!(c.system_index, system_index);
+                assert_eq!(c.planet_index, planet_index);
+                assert!(!c.cinematic_caption.is_empty());
+            }
+            let radius = c.cam_rel_planet.length();
+            let dir = c.cam_rel_planet / radius;
+            if low_altitude {
+                let planet = &universe.systems[system_index].planets[planet_index];
+                let rot = planet_rotation_mat3_d(planet, c.sim_time);
+                let ground = surface_radius_norm(planet, rot.transpose() * dir);
+                assert!(
+                    radius >= ground + 0.002,
+                    "scene {scene:?} clipped terrain: radius {radius} ground {ground}"
+                );
+                assert!(radius < ground + 0.25, "surface flyover should stay low");
+            } else {
+                assert!(radius > 1.05);
+            }
+        }
+    }
+
+    #[test]
+    fn grand_odyssey_visits_all_chapters() {
+        let universe = test_universe();
+        let mut c = CameraController::new();
+        let chapters = [
+            (1.0, 0usize, 1usize, "Grand Odyssey"),
+            (12.0, 0, 1, "Approaching Orion Spur"),
+            (25.0, 0, 1, "Piercing upper atmosphere"),
+            (40.0, 0, 1, "Low-altitude sunset ridge"),
+            (60.0, 0, 3, "Borealis IX"),
+            (80.0, 0, 0, "Pyros IV"),
+            (100.0, 0, 5, "Titanis"),
+            (120.0, 1, 0, "Vespera II"),
+            (125.5, 1, 0, "Vespera II"),
+        ];
+        for (time, system_index, planet_index, caption_fragment) in chapters {
+            c.cinematic_time = time;
+            c.update_cinematic(0.0001, universe);
+            assert_eq!(c.system_index, system_index, "at t={time}");
+            assert_eq!(c.planet_index, planet_index, "at t={time}");
+            assert!(
+                c.cinematic_caption.contains(caption_fragment),
+                "at t={time} caption was {:?}",
+                c.cinematic_caption
+            );
+            assert!(c.cam_rel_planet.is_finite());
+            assert_camera_basis(&c);
+            assert!(c.cam_rel_planet.length() > 1.0);
+        }
+    }
+
+    #[test]
+    fn telemetry_reports_regimes_altitudes_and_zoom_progress() {
+        let universe = test_universe();
+
+        let galactic = manual_camera(0, 1, 32_000.0);
+        let t = galactic.telemetry(universe, 12, 3);
+        assert_eq!(t.scale_regime, "Galactic Sector");
+        assert!(t.altitude_display.ends_with("kly") || t.altitude_display.ends_with("ly"));
+        assert_eq!(t.system_index, 0);
+        assert_eq!(t.system_name, "Helios Prime");
+        assert_eq!(t.sector_name, "Orion Spur");
+        assert_eq!(t.planet_index, 1);
+        assert_eq!(t.planet_name, "Aurelia Prime");
+        assert_eq!(t.planet_archetype, "Terran Archipelago");
+        assert_eq!(t.mode, "manual");
+        assert_eq!(t.cinematic_id, -1);
+        assert!(
+            t.cinematic_caption
+                .starts_with("Free Flight · Aurelia Prime")
+        );
+        assert_eq!(t.active_patches, 12);
+        assert_eq!(t.max_lod_depth, 3);
+        assert!(t.zoom_progress > 0.98 && t.zoom_progress <= 1.0);
+        assert!(t.speed_display.ends_with('c'));
+
+        let system = manual_camera(0, 1, 25.0);
+        let t = system.telemetry(universe, 0, 0);
+        assert_eq!(t.scale_regime, "Star System");
+        assert!(t.altitude_display.ends_with(" AU"));
+        assert!(t.altitude_display.parse::<f64>().is_err());
+        assert_eq!(t.speed_display, "0.0 km/s");
+
+        let orbit = manual_camera(0, 1, 1.0);
+        let t = orbit.telemetry(universe, 0, 0);
+        assert_eq!(t.scale_regime, "Planetary Orbit");
+        assert_eq!(t.altitude_display, "6540 km");
+
+        let low_orbit = manual_camera(0, 5, 0.2);
+        let t = low_orbit.telemetry(universe, 0, 0);
+        assert_eq!(t.scale_regime, "Planetary Orbit");
+        assert_eq!(t.altitude_display, "536.0 km");
+
+        let surface = manual_camera(0, 1, 0.05);
+        let t = surface.telemetry(universe, 7, 2);
+        assert_eq!(t.scale_regime, "Atmospheric Surface");
+        assert!(t.altitude_display.ends_with("km AGL"));
+        assert_eq!(t.active_patches, 7);
+        assert_eq!(t.max_lod_depth, 2);
+
+        // Very low above local ground should format in metres AGL.
+        let dir = spherical_dir(0.35, 0.2);
+        let planet = &universe.systems[0].planets[1];
+        let rot = planet_rotation_mat3_d(planet, 0.0);
+        let ground = surface_radius_norm(planet, rot.transpose() * dir);
+        let mut meters = manual_camera(0, 1, 0.05);
+        meters.cam_rel_planet = dir * (ground + 0.00005);
+        let t = meters.telemetry(universe, 0, 0);
+        assert_eq!(t.scale_regime, "Atmospheric Surface");
+        assert!(t.altitude_display.ends_with("m AGL"));
+
+        // Speed unit thresholds.
+        let mut speed = manual_camera(0, 1, 25.0);
+        speed.prev_speed_km_s = 500.0;
+        assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "500.0 km/s");
+        speed.prev_speed_km_s = 2_500.0;
+        assert_eq!(speed.telemetry(universe, 0, 0).speed_display, "2.5 Mm/s");
+        speed.prev_speed_km_s = 100.0;
+        speed.alt_radii = 32_000.0;
+        speed.cam_rel_planet = spherical_dir(0.35, 0.2) * 32_001.0;
+        assert!(
+            speed
+                .telemetry(universe, 0, 0)
+                .speed_display
+                .ends_with(" c")
+        );
+
+        // Warp and cinematic captions/ids.
+        let mut warp = CameraController::new();
+        warp.take_manual_control();
+        warp.system_index = 0;
+        warp.planet_index = 1;
+        warp.zoom_to_preset(3, universe);
+        let t = warp.telemetry(universe, 0, 0);
+        assert_eq!(t.mode, "warp");
+        assert_eq!(t.cinematic_id, -1);
+        assert_eq!(
+            t.cinematic_caption,
+            "Warping to Helios Prime / Aurelia Prime"
+        );
+        let cinematic = CameraController::new();
+        let t = cinematic.telemetry(universe, 0, 0);
+        assert_eq!(t.mode, "cinematic");
+        assert_eq!(t.cinematic_id, 0);
+        assert_eq!(t.cinematic_caption, CinematicScene::GrandOdyssey.label());
+
+        // Pause / time scale are reflected.
+        let mut controls = manual_camera(0, 1, 25.0);
+        controls.paused = true;
+        controls.time_scale = 12.5;
+        let t = controls.telemetry(universe, 0, 0);
+        assert!(t.paused);
+        assert!((t.time_scale - 12.5).abs() < 1e-12);
+
+        // Zoom progress follows the documented logarithmic scale and clamps.
+        let mut progress = manual_camera(0, 1, 0.0035);
+        assert!(progress.telemetry(universe, 0, 0).zoom_progress.abs() < 1e-12);
+        progress.alt_radii = 38_000.0;
+        assert!((progress.telemetry(universe, 0, 0).zoom_progress - 1.0).abs() < 1e-12);
+        progress.alt_radii = 0.0001;
+        assert!(progress.telemetry(universe, 0, 0).zoom_progress.abs() < 1e-12);
+        progress.alt_radii = 1_000_000.0;
+        assert!((progress.telemetry(universe, 0, 0).zoom_progress - 1.0).abs() < 1e-12);
+
+        let log_min = 0.0035_f64.ln();
+        let log_max = 38_000.0_f64.ln();
+        progress.alt_radii = 1.0;
+        let expected = ((1.0_f64.ln() - log_min) / (log_max - log_min)).clamp(0.0, 1.0);
+        assert!((progress.telemetry(universe, 0, 0).zoom_progress - expected).abs() < 1e-12);
+        progress.alt_radii = 25.0;
+        let later = progress.telemetry(universe, 0, 0).zoom_progress;
+        assert!(later > expected);
+    }
+
+    #[test]
+    fn spherical_pose_is_orthonormal_at_all_horizon_and_roll_angles() {
+        let mut c = CameraController::new();
+        for &(yaw, pitch) in &[
+            (0.0, 0.0),
+            (0.5, 0.3),
+            (-1.2, -0.7),
+            (std::f64::consts::PI, 1.4),
+            (0.0, std::f64::consts::FRAC_PI_2),
+        ] {
+            let dir = spherical_dir(yaw, pitch);
+            assert_unit(dir, "spherical dir");
+            for &horizon in &[0.0, 0.2, 0.5, 1.2] {
+                for &roll in &[0.0, 0.3, -0.5] {
+                    c.apply_spherical_pose(dir, 2.5, horizon, roll);
+                    assert!(c.cam_rel_planet.is_finite());
+                    assert!((c.cam_rel_planet - dir * 2.5).length() < 1e-12);
+                    assert_camera_basis(&c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn build_render_frame_copies_camera_state() {
+        let mut c = manual_camera(0, 1, 2.0);
+        c.show_orbits = false;
+        c.bloom_strength = 0.75;
+        let frame = c.build_render_frame(1280, 720);
+        assert_eq!(frame.width, 1280);
+        assert_eq!(frame.height, 720);
+        assert_eq!(frame.system_index, 0);
+        assert_eq!(frame.planet_index, 1);
+        assert!((frame.sim_time - c.sim_time).abs() < 1e-12);
+        assert!((frame.real_time - c.real_time).abs() < 1e-12);
+        assert_eq!(frame.cam_rel_planet_radii, c.cam_rel_planet);
+        assert_eq!(frame.cam_forward, c.cam_forward);
+        assert_eq!(frame.cam_up, c.cam_up);
+        assert_eq!(frame.cam_right, c.cam_right);
+        assert!((frame.fov_y_rad - c.fov_y_rad).abs() < 1e-12);
+        assert!(!frame.show_orbits);
+        assert!((frame.bloom_strength - 0.75).abs() < 1e-6);
+        assert!(planet_visual_radius_au(&test_universe().systems[0].planets[1]) > 0.0);
+    }
 }
