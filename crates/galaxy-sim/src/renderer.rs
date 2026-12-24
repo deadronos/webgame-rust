@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use glam::{DMat3, DVec3, Mat3, Mat4, Vec3};
 use web_sys::{
     WebGl2RenderingContext as Gl, WebGlBuffer, WebGlFramebuffer, WebGlProgram, WebGlRenderbuffer,
@@ -37,16 +39,29 @@ pub struct RenderFrame {
 }
 
 struct GlProgram {
+    gl: Gl,
     program: WebGlProgram,
+    destroyed: bool,
 }
 
 impl GlProgram {
     fn compile(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<Self, String> {
         let vs = compile_shader(gl, Gl::VERTEX_SHADER, vs_src)?;
-        let fs = compile_shader(gl, Gl::FRAGMENT_SHADER, fs_src)?;
-        let program = gl
-            .create_program()
-            .ok_or_else(|| "Unable to create WebGLProgram".to_string())?;
+        let fs = match compile_shader(gl, Gl::FRAGMENT_SHADER, fs_src) {
+            Ok(shader) => shader,
+            Err(err) => {
+                gl.delete_shader(Some(&vs));
+                return Err(err);
+            }
+        };
+        let program = match gl.create_program() {
+            Some(program) => program,
+            None => {
+                gl.delete_shader(Some(&vs));
+                gl.delete_shader(Some(&fs));
+                return Err("Unable to create WebGLProgram".to_string());
+            }
+        };
         gl.attach_shader(&program, &vs);
         gl.attach_shader(&program, &fs);
         gl.link_program(&program);
@@ -62,7 +77,19 @@ impl GlProgram {
             gl.delete_program(Some(&program));
             return Err(format!("Shader link error: {log}"));
         }
-        Ok(Self { program })
+        Ok(Self {
+            gl: gl.clone(),
+            program,
+            destroyed: false,
+        })
+    }
+
+    fn destroy(&mut self) {
+        if self.destroyed {
+            return;
+        }
+        self.destroyed = true;
+        self.gl.delete_program(Some(&self.program));
     }
 
     #[inline]
@@ -130,23 +157,229 @@ fn compile_shader(gl: &Gl, shader_type: u32, source: &str) -> Result<web_sys::We
     Ok(shader)
 }
 
+impl Drop for GlProgram {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
 struct MeshGpu {
+    gl: Gl,
     vao: WebGlVertexArrayObject,
     _vbo: WebGlBuffer,
     _ibo: Option<WebGlBuffer>,
     count: i32,
+    destroyed: bool,
+}
+
+impl MeshGpu {
+    fn destroy(&mut self) {
+        if self.destroyed {
+            return;
+        }
+        self.destroyed = true;
+        self.gl.delete_vertex_array(Some(&self.vao));
+        self.gl.delete_buffer(Some(&self._vbo));
+        if let Some(ibo) = &self._ibo {
+            self.gl.delete_buffer(Some(ibo));
+        }
+    }
+}
+
+impl Drop for MeshGpu {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+const RING_CACHE_QUANTIZATION: f32 = 1_000.0;
+const MAX_RING_CACHE_ENTRIES: usize = 32;
+
+/// Quantize ring bounds so slightly different floating-point values share one GPU mesh.
+#[inline]
+fn ring_cache_key(inner: f32, outer: f32) -> (i32, i32) {
+    (
+        (inner * RING_CACHE_QUANTIZATION).round() as i32,
+        (outer * RING_CACHE_QUANTIZATION).round() as i32,
+    )
+}
+
+struct RingMeshCache {
+    entries: HashMap<(i32, i32), MeshGpu>,
+}
+
+impl RingMeshCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    fn ensure(&mut self, gl: &Gl, inner: f32, outer: f32) -> Result<(), String> {
+        let key = ring_cache_key(inner, outer);
+        if self.entries.contains_key(&key) {
+            return Ok(());
+        }
+        let mesh = build_ring_mesh(gl, inner, outer, 128)?;
+        let evict_key = if self.entries.len() >= MAX_RING_CACHE_ENTRIES {
+            self.entries.keys().next().copied()
+        } else {
+            None
+        };
+        if let Some(evict_key) = evict_key
+            && let Some(mut evicted) = self.entries.remove(&evict_key)
+        {
+            evicted.destroy();
+        }
+        self.entries.insert(key, mesh);
+        Ok(())
+    }
+
+    fn get(&self, inner: f32, outer: f32) -> Option<&MeshGpu> {
+        self.entries.get(&ring_cache_key(inner, outer))
+    }
+
+    fn destroy(&mut self) {
+        for (_, mut mesh) in self.entries.drain() {
+            mesh.destroy();
+        }
+    }
+}
+
+impl Drop for RingMeshCache {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+struct ColorFbo {
+    gl: Gl,
+    framebuffer: WebGlFramebuffer,
+    texture: WebGlTexture,
+}
+
+impl ColorFbo {
+    fn new(
+        gl: &Gl,
+        w: i32,
+        h: i32,
+        internal_fmt: i32,
+        pixel_type: u32,
+        label: &str,
+    ) -> Result<Self, String> {
+        let framebuffer = gl
+            .create_framebuffer()
+            .ok_or_else(|| format!("Failed to create {label} framebuffer"))?;
+        let texture = match gl.create_texture() {
+            Some(texture) => texture,
+            None => {
+                gl.delete_framebuffer(Some(&framebuffer));
+                return Err(format!("Failed to create {label} texture"));
+            }
+        };
+
+        let setup = (|| -> Result<(), String> {
+            gl.bind_texture(Gl::TEXTURE_2D, Some(&texture));
+            gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
+                Gl::TEXTURE_2D,
+                0,
+                internal_fmt,
+                w,
+                h,
+                0,
+                Gl::RGBA,
+                pixel_type,
+                None,
+            )
+            .map_err(|e| format!("{label} tex_image_2d failed: {e:?}"))?;
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR as i32);
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
+            gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
+
+            gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&framebuffer));
+            gl.framebuffer_texture_2d(
+                Gl::FRAMEBUFFER,
+                Gl::COLOR_ATTACHMENT0,
+                Gl::TEXTURE_2D,
+                Some(&texture),
+                0,
+            );
+            check_framebuffer_complete(gl, &framebuffer, label)?;
+            Ok(())
+        })();
+
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
+        gl.bind_texture(Gl::TEXTURE_2D, None);
+        if let Err(err) = setup {
+            gl.delete_framebuffer(Some(&framebuffer));
+            gl.delete_texture(Some(&texture));
+            return Err(err);
+        }
+        Ok(Self {
+            gl: gl.clone(),
+            framebuffer,
+            texture,
+        })
+    }
+}
+
+impl Drop for ColorFbo {
+    fn drop(&mut self) {
+        self.gl.delete_framebuffer(Some(&self.framebuffer));
+        self.gl.delete_texture(Some(&self.texture));
+    }
+}
+
+struct DepthRenderbuffer {
+    gl: Gl,
+    renderbuffer: WebGlRenderbuffer,
+}
+
+impl DepthRenderbuffer {
+    fn new(gl: &Gl, w: i32, h: i32) -> Result<Self, String> {
+        let renderbuffer = gl
+            .create_renderbuffer()
+            .ok_or_else(|| "Failed to create depth renderbuffer".to_string())?;
+        gl.bind_renderbuffer(Gl::RENDERBUFFER, Some(&renderbuffer));
+        gl.renderbuffer_storage(Gl::RENDERBUFFER, Gl::DEPTH_COMPONENT24, w, h);
+        gl.bind_renderbuffer(Gl::RENDERBUFFER, None);
+        Ok(Self {
+            gl: gl.clone(),
+            renderbuffer,
+        })
+    }
+}
+
+impl Drop for DepthRenderbuffer {
+    fn drop(&mut self) {
+        self.gl.delete_renderbuffer(Some(&self.renderbuffer));
+    }
+}
+
+fn check_framebuffer_complete(
+    gl: &Gl,
+    framebuffer: &WebGlFramebuffer,
+    label: &str,
+) -> Result<(), String> {
+    gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(framebuffer));
+    let status = gl.check_framebuffer_status(Gl::FRAMEBUFFER);
+    if status != Gl::FRAMEBUFFER_COMPLETE {
+        gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
+        return Err(format!(
+            "{label} framebuffer is incomplete (WebGL status 0x{status:04x})"
+        ));
+    }
+    Ok(())
 }
 
 struct PostProcessTargets {
     width: i32,
     height: i32,
-    scene_fbo: WebGlFramebuffer,
-    scene_color: WebGlTexture,
-    scene_depth: WebGlRenderbuffer,
-    bloom_fbo_a: WebGlFramebuffer,
-    bloom_tex_a: WebGlTexture,
-    bloom_fbo_b: WebGlFramebuffer,
-    bloom_tex_b: WebGlTexture,
+    scene_fbo: ColorFbo,
+    _scene_depth: DepthRenderbuffer,
+    bloom_fbo_a: ColorFbo,
+    bloom_fbo_b: ColorFbo,
     bloom_w: i32,
     bloom_h: i32,
 }
@@ -176,11 +409,12 @@ pub struct Renderer {
     sky_star_mesh: MeshGpu,
     unit_sphere: MeshGpu,
     orbit_circle: MeshGpu,
-    ring_mesh_cache: Option<(f32, f32, MeshGpu)>,
+    ring_mesh_cache: RingMeshCache,
     empty_vao: WebGlVertexArrayObject,
 
     targets: Option<PostProcessTargets>,
     quadtree: Option<PlanetQuadtree>,
+    destroyed: bool,
     pub active_patches: usize,
     pub max_lod_depth: u8,
 }
@@ -249,13 +483,50 @@ impl Renderer {
             sky_star_mesh,
             unit_sphere,
             orbit_circle,
-            ring_mesh_cache: None,
+            ring_mesh_cache: RingMeshCache::new(),
             empty_vao,
             targets: None,
             quadtree: None,
+            destroyed: false,
             active_patches: 0,
             max_lod_depth: 0,
         })
+    }
+
+    /// Release every GPU object owned by the renderer. Idempotent; also called from `Drop`.
+    pub fn destroy(&mut self) {
+        if self.destroyed {
+            return;
+        }
+        self.destroyed = true;
+
+        self.prog_galaxy_star.destroy();
+        self.prog_galaxy_nebula.destroy();
+        self.prog_sky_dome.destroy();
+        self.prog_sky_star.destroy();
+        self.prog_star_surface.destroy();
+        self.prog_corona.destroy();
+        self.prog_orbit_line.destroy();
+        self.prog_terrain.destroy();
+        self.prog_distant_planet.destroy();
+        self.prog_cloud.destroy();
+        self.prog_atmo_halo.destroy();
+        self.prog_ring.destroy();
+        self.prog_bloom_bright.destroy();
+        self.prog_bloom_blur.destroy();
+        self.prog_composite.destroy();
+
+        self.galaxy_star_mesh.destroy();
+        self.galaxy_nebula_mesh.destroy();
+        self.sky_star_mesh.destroy();
+        self.unit_sphere.destroy();
+        self.orbit_circle.destroy();
+        self.ring_mesh_cache.destroy();
+        self.targets = None;
+        if let Some(mut quadtree) = self.quadtree.take() {
+            quadtree.destroy();
+        }
+        self.gl.delete_vertex_array(Some(&self.empty_vao));
     }
 
     fn ensure_targets(&mut self, width: i32, height: i32) -> Result<(), String> {
@@ -267,15 +538,8 @@ impl Renderer {
         {
             return Ok(());
         }
-        if let Some(old) = self.targets.take() {
-            self.gl.delete_framebuffer(Some(&old.scene_fbo));
-            self.gl.delete_texture(Some(&old.scene_color));
-            self.gl.delete_renderbuffer(Some(&old.scene_depth));
-            self.gl.delete_framebuffer(Some(&old.bloom_fbo_a));
-            self.gl.delete_texture(Some(&old.bloom_tex_a));
-            self.gl.delete_framebuffer(Some(&old.bloom_fbo_b));
-            self.gl.delete_texture(Some(&old.bloom_tex_b));
-        }
+        // Dropping the previous targets releases their framebuffers, textures, and renderbuffer.
+        self.targets = None;
 
         let (internal_fmt, pixel_type) = if self.use_hdr_float {
             (Gl::RGBA16F as i32, Gl::HALF_FLOAT)
@@ -283,41 +547,45 @@ impl Renderer {
             (Gl::RGBA8 as i32, Gl::UNSIGNED_BYTE)
         };
 
-        let (scene_fbo, scene_color) = create_color_fbo(&self.gl, w, h, internal_fmt, pixel_type)?;
-        let scene_depth = self
-            .gl
-            .create_renderbuffer()
-            .ok_or_else(|| "Failed to create depth renderbuffer".to_string())?;
-        self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&scene_fbo));
+        let scene_fbo = ColorFbo::new(&self.gl, w, h, internal_fmt, pixel_type, "Scene HDR color")?;
+        let scene_depth = DepthRenderbuffer::new(&self.gl, w, h)?;
         self.gl
-            .bind_renderbuffer(Gl::RENDERBUFFER, Some(&scene_depth));
-        self.gl
-            .renderbuffer_storage(Gl::RENDERBUFFER, Gl::DEPTH_COMPONENT24, w, h);
+            .bind_framebuffer(Gl::FRAMEBUFFER, Some(&scene_fbo.framebuffer));
         self.gl.framebuffer_renderbuffer(
             Gl::FRAMEBUFFER,
             Gl::DEPTH_ATTACHMENT,
             Gl::RENDERBUFFER,
-            Some(&scene_depth),
+            Some(&scene_depth.renderbuffer),
         );
+        check_framebuffer_complete(&self.gl, &scene_fbo.framebuffer, "Scene HDR color+depth")?;
         self.gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
 
         let bloom_w = (w / 2).max(2);
         let bloom_h = (h / 2).max(2);
-        let (bloom_fbo_a, bloom_tex_a) =
-            create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
-        let (bloom_fbo_b, bloom_tex_b) =
-            create_color_fbo(&self.gl, bloom_w, bloom_h, internal_fmt, pixel_type)?;
+        let bloom_fbo_a = ColorFbo::new(
+            &self.gl,
+            bloom_w,
+            bloom_h,
+            internal_fmt,
+            pixel_type,
+            "Bloom A",
+        )?;
+        let bloom_fbo_b = ColorFbo::new(
+            &self.gl,
+            bloom_w,
+            bloom_h,
+            internal_fmt,
+            pixel_type,
+            "Bloom B",
+        )?;
 
         self.targets = Some(PostProcessTargets {
             width: w,
             height: h,
             scene_fbo,
-            scene_color,
-            scene_depth,
+            _scene_depth: scene_depth,
             bloom_fbo_a,
-            bloom_tex_a,
             bloom_fbo_b,
-            bloom_tex_b,
             bloom_w,
             bloom_h,
         });
@@ -325,15 +593,7 @@ impl Renderer {
     }
 
     fn ensure_ring_mesh(&mut self, inner: f32, outer: f32) -> Result<(), String> {
-        if let Some((ci, co, _)) = &self.ring_mesh_cache
-            && (*ci - inner).abs() < 1e-3
-            && (*co - outer).abs() < 1e-3
-        {
-            return Ok(());
-        }
-        let mesh = build_ring_mesh(&self.gl, inner, outer, 128)?;
-        self.ring_mesh_cache = Some((inner, outer, mesh));
-        Ok(())
+        self.ring_mesh_cache.ensure(&self.gl, inner, outer)
     }
 
     pub fn render(&mut self, universe: &GalaxyUniverse, frame: &RenderFrame) -> Result<(), String> {
@@ -381,7 +641,7 @@ impl Renderer {
         let fov = frame.fov_y_rad as f32;
 
         // Bind offscreen HDR scene framebuffer
-        let scene_fbo = self.targets.as_ref().unwrap().scene_fbo.clone();
+        let scene_fbo = self.targets.as_ref().unwrap().scene_fbo.framebuffer.clone();
         self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&scene_fbo));
         self.gl.viewport(0, 0, frame.width, frame.height);
         self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
@@ -644,7 +904,7 @@ impl Renderer {
             };
             if need_rebuild {
                 if let Some(mut old) = self.quadtree.take() {
-                    old.destroy(&self.gl);
+                    old.destroy();
                 }
                 self.quadtree = Some(PlanetQuadtree::new(
                     &self.gl,
@@ -873,7 +1133,10 @@ impl Renderer {
                     .set_f32(&self.gl, "uInner", focused_planet.ring_inner);
                 self.prog_ring
                     .set_f32(&self.gl, "uOuter", focused_planet.ring_outer);
-                if let Some((_, _, ring_mesh)) = &self.ring_mesh_cache {
+                if let Some(ring_mesh) = self
+                    .ring_mesh_cache
+                    .get(focused_planet.ring_inner, focused_planet.ring_outer)
+                {
                     self.gl.bind_vertex_array(Some(&ring_mesh.vao));
                     self.gl.draw_elements_with_i32(
                         Gl::TRIANGLES,
@@ -1046,7 +1309,7 @@ impl Renderer {
                 .set_vec3(&self.gl, "uRingColor", Vec3::from_array(p.ring_color));
             self.prog_ring.set_f32(&self.gl, "uInner", p.ring_inner);
             self.prog_ring.set_f32(&self.gl, "uOuter", p.ring_outer);
-            if let Some((_, _, ring_mesh)) = &self.ring_mesh_cache {
+            if let Some(ring_mesh) = self.ring_mesh_cache.get(p.ring_inner, p.ring_outer) {
                 self.gl.bind_vertex_array(Some(&ring_mesh.vao));
                 self.gl.draw_elements_with_i32(
                     Gl::TRIANGLES,
@@ -1112,11 +1375,12 @@ impl Renderer {
 
         // 1. Bright-pass into bloom_fbo_a
         self.gl
-            .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
+            .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a.framebuffer));
         self.gl.viewport(0, 0, t.bloom_w, t.bloom_h);
         self.prog_bloom_bright.bind(&self.gl);
         self.gl.active_texture(Gl::TEXTURE0);
-        self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.scene_color));
+        self.gl
+            .bind_texture(Gl::TEXTURE_2D, Some(&t.scene_fbo.texture));
         self.prog_bloom_bright.set_i32(&self.gl, "uScene", 0);
         self.prog_bloom_bright
             .set_f32(&self.gl, "uThreshold", 0.72 - galaxy_alpha * 0.25);
@@ -1128,16 +1392,18 @@ impl Renderer {
         for _ in 0..2 {
             // Horizontal: A -> B
             self.gl
-                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_b));
-            self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_a));
+                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_b.framebuffer));
+            self.gl
+                .bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_fbo_a.texture));
             self.prog_bloom_blur
                 .set_vec2(&self.gl, "uDir", 1.0 / (t.bloom_w as f32), 0.0);
             self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
             // Vertical: B -> A
             self.gl
-                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a));
-            self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_b));
+                .bind_framebuffer(Gl::FRAMEBUFFER, Some(&t.bloom_fbo_a.framebuffer));
+            self.gl
+                .bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_fbo_b.texture));
             self.prog_bloom_blur
                 .set_vec2(&self.gl, "uDir", 0.0, 1.0 / (t.bloom_h as f32));
             self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
@@ -1148,9 +1414,11 @@ impl Renderer {
         self.gl.viewport(0, 0, width, height);
         self.prog_composite.bind(&self.gl);
         self.gl.active_texture(Gl::TEXTURE0);
-        self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.scene_color));
+        self.gl
+            .bind_texture(Gl::TEXTURE_2D, Some(&t.scene_fbo.texture));
         self.gl.active_texture(Gl::TEXTURE1);
-        self.gl.bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_tex_a));
+        self.gl
+            .bind_texture(Gl::TEXTURE_2D, Some(&t.bloom_fbo_a.texture));
         self.prog_composite.set_i32(&self.gl, "uScene", 0);
         self.prog_composite.set_i32(&self.gl, "uBloom", 1);
         self.prog_composite
@@ -1158,6 +1426,12 @@ impl Renderer {
         self.prog_composite
             .set_f32(&self.gl, "uBloomStrength", bloom_strength);
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.destroy();
     }
 }
 
@@ -1174,52 +1448,6 @@ fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn create_color_fbo(
-    gl: &Gl,
-    w: i32,
-    h: i32,
-    internal_fmt: i32,
-    pixel_type: u32,
-) -> Result<(WebGlFramebuffer, WebGlTexture), String> {
-    let fbo = gl
-        .create_framebuffer()
-        .ok_or_else(|| "Failed to create framebuffer".to_string())?;
-    let tex = gl
-        .create_texture()
-        .ok_or_else(|| "Failed to create texture".to_string())?;
-
-    gl.bind_texture(Gl::TEXTURE_2D, Some(&tex));
-    gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
-        Gl::TEXTURE_2D,
-        0,
-        internal_fmt,
-        w,
-        h,
-        0,
-        Gl::RGBA,
-        pixel_type,
-        None,
-    )
-    .map_err(|e| format!("tex_image_2d failed: {e:?}"))?;
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MIN_FILTER, Gl::LINEAR as i32);
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_MAG_FILTER, Gl::LINEAR as i32);
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_S, Gl::CLAMP_TO_EDGE as i32);
-    gl.tex_parameteri(Gl::TEXTURE_2D, Gl::TEXTURE_WRAP_T, Gl::CLAMP_TO_EDGE as i32);
-
-    gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(&fbo));
-    gl.framebuffer_texture_2d(
-        Gl::FRAMEBUFFER,
-        Gl::COLOR_ATTACHMENT0,
-        Gl::TEXTURE_2D,
-        Some(&tex),
-        0,
-    );
-    gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
-    gl.bind_texture(Gl::TEXTURE_2D, None);
-
-    Ok((fbo, tex))
-}
-
 fn upload_stars(gl: &Gl, stars: &[GalaxyStar]) -> Result<MeshGpu, String> {
     let mut data = Vec::with_capacity(stars.len() * 8);
     for s in stars {
@@ -1230,7 +1458,13 @@ fn upload_stars(gl: &Gl, stars: &[GalaxyStar]) -> Result<MeshGpu, String> {
     }
 
     let vao = gl.create_vertex_array().ok_or("create VAO failed")?;
-    let vbo = gl.create_buffer().ok_or("create VBO failed")?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("create VBO failed".to_string());
+        }
+    };
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
     unsafe {
@@ -1249,10 +1483,12 @@ fn upload_stars(gl: &Gl, stars: &[GalaxyStar]) -> Result<MeshGpu, String> {
     gl.bind_vertex_array(None);
 
     Ok(MeshGpu {
+        gl: gl.clone(),
         vao,
         _vbo: vbo,
         _ibo: None,
         count: stars.len() as i32,
+        destroyed: false,
     })
 }
 
@@ -1267,7 +1503,13 @@ fn upload_nebulae(gl: &Gl, nebulae: &[GalaxyNebula]) -> Result<MeshGpu, String> 
     }
 
     let vao = gl.create_vertex_array().ok_or("create VAO failed")?;
-    let vbo = gl.create_buffer().ok_or("create VBO failed")?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("create VBO failed".to_string());
+        }
+    };
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
     unsafe {
@@ -1288,10 +1530,12 @@ fn upload_nebulae(gl: &Gl, nebulae: &[GalaxyNebula]) -> Result<MeshGpu, String> 
     gl.bind_vertex_array(None);
 
     Ok(MeshGpu {
+        gl: gl.clone(),
         vao,
         _vbo: vbo,
         _ibo: None,
         count: nebulae.len() as i32,
+        destroyed: false,
     })
 }
 
@@ -1332,8 +1576,21 @@ fn build_uv_sphere(gl: &Gl, segs: usize, rings: usize) -> Result<MeshGpu, String
     }
 
     let vao = gl.create_vertex_array().ok_or("sphere VAO failed")?;
-    let vbo = gl.create_buffer().ok_or("sphere VBO failed")?;
-    let ibo = gl.create_buffer().ok_or("sphere IBO failed")?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("sphere VBO failed".to_string());
+        }
+    };
+    let ibo = match gl.create_buffer() {
+        Some(ibo) => ibo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            gl.delete_buffer(Some(&vbo));
+            return Err("sphere IBO failed".to_string());
+        }
+    };
 
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
@@ -1354,10 +1611,12 @@ fn build_uv_sphere(gl: &Gl, segs: usize, rings: usize) -> Result<MeshGpu, String
     gl.bind_vertex_array(None);
 
     Ok(MeshGpu {
+        gl: gl.clone(),
         vao,
         _vbo: vbo,
         _ibo: Some(ibo),
         count: indices.len() as i32,
+        destroyed: false,
     })
 }
 
@@ -1370,7 +1629,13 @@ fn build_orbit_circle(gl: &Gl, segments: usize) -> Result<MeshGpu, String> {
         verts.push(a.sin());
     }
     let vao = gl.create_vertex_array().ok_or("orbit VAO failed")?;
-    let vbo = gl.create_buffer().ok_or("orbit VBO failed")?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("orbit VBO failed".to_string());
+        }
+    };
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
     unsafe {
@@ -1382,10 +1647,12 @@ fn build_orbit_circle(gl: &Gl, segments: usize) -> Result<MeshGpu, String> {
     gl.bind_vertex_array(None);
 
     Ok(MeshGpu {
+        gl: gl.clone(),
         vao,
         _vbo: vbo,
         _ibo: None,
         count: segments as i32,
+        destroyed: false,
     })
 }
 
@@ -1415,8 +1682,21 @@ fn build_ring_mesh(gl: &Gl, inner: f32, outer: f32, segs: usize) -> Result<MeshG
     }
 
     let vao = gl.create_vertex_array().ok_or("ring VAO failed")?;
-    let vbo = gl.create_buffer().ok_or("ring VBO failed")?;
-    let ibo = gl.create_buffer().ok_or("ring IBO failed")?;
+    let vbo = match gl.create_buffer() {
+        Some(vbo) => vbo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            return Err("ring VBO failed".to_string());
+        }
+    };
+    let ibo = match gl.create_buffer() {
+        Some(ibo) => ibo,
+        None => {
+            gl.delete_vertex_array(Some(&vao));
+            gl.delete_buffer(Some(&vbo));
+            return Err("ring IBO failed".to_string());
+        }
+    };
     gl.bind_vertex_array(Some(&vao));
     gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
     unsafe {
@@ -1435,10 +1715,12 @@ fn build_ring_mesh(gl: &Gl, inner: f32, outer: f32, segs: usize) -> Result<MeshG
     gl.bind_vertex_array(None);
 
     Ok(MeshGpu {
+        gl: gl.clone(),
         vao,
         _vbo: vbo,
         _ibo: Some(ibo),
         count: indices.len() as i32,
+        destroyed: false,
     })
 }
 
@@ -1521,5 +1803,13 @@ mod tests {
         assert_orthonormal(m_tilted);
         assert!(max_abs(m_tilted - planet_rotation_mat3_d(&tilted, 2.5)) < 1e-15);
         assert!(max_abs(m_tilted - planet_rotation_mat3_d(&planet, 2.5)) > 1e-3);
+    }
+
+    #[test]
+    fn ring_cache_key_quantizes_bounds_stably() {
+        assert_eq!(ring_cache_key(1.25, 2.5), (1250, 2500));
+        assert_eq!(ring_cache_key(1.2504, 2.4996), ring_cache_key(1.25, 2.5));
+        assert_ne!(ring_cache_key(1.25, 2.5), ring_cache_key(1.26, 2.5));
+        assert_ne!(ring_cache_key(1.25, 2.5), ring_cache_key(1.25, 2.51));
     }
 }
