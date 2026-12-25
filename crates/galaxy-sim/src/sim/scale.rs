@@ -102,7 +102,6 @@ pub const GALAXY_DISTANCE_SCALE: f64 = 4.5;
 
 /// Light-year distance claimed as reachable in the README; verified by tests at
 /// [`MAX_ALT_RADII`] for every body.
-#[allow(dead_code)]
 pub const README_GALAXY_REACH_LY: f64 = 120_000.0;
 
 /// Human-readable scale regimes shown by the HUD.

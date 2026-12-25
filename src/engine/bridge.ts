@@ -1,11 +1,16 @@
 import type {
   FlightMode,
+  HelpEntry,
+  HudCommandId,
+  HudMetadata,
   PlanetAction,
   PlanetActionId,
   PlanetArchetype,
   PlanetSummary,
   ScaleRegime,
   SceneSummary,
+  ShortcutBinding,
+  SliderMetadata,
   SystemSummary,
   TelemetrySnapshot,
   ZoomPreset,
@@ -57,6 +62,14 @@ const ZOOM_PRESETS: Record<ZoomPreset, true> = {
 const PLANET_ACTION_IDS: Record<PlanetActionId, true> = {
   orbit: true,
   surface: true,
+};
+
+const HUD_COMMANDS: Record<HudCommandId, true> = {
+  toggle_hud: true,
+  toggle_cinematic: true,
+  next_scene: true,
+  toggle_pause: true,
+  toggle_orbits: true,
 };
 
 function fail(path: string, expected: string, received: unknown): never {
@@ -218,6 +231,79 @@ function decodeZoomPresetSummary(value: unknown, path: string): ZoomPresetSummar
   };
 }
 
+function decodeSliderMetadata(value: unknown, path: string): SliderMetadata {
+  const record = expectRecord(value, path);
+  const min = expectNumber(record["min"], `${path}.min`);
+  const max = expectNumber(record["max"], `${path}.max`);
+  const step = expectNumber(record["step"], `${path}.step`);
+  const defaultValue = expectNumber(record["default_value"], `${path}.default_value`);
+  const decimals = expectInteger(record["decimals"], `${path}.decimals`);
+  if (max <= min) {
+    fail(`${path}.max`, "number greater than min", max);
+  }
+  if (step <= 0) {
+    fail(`${path}.step`, "positive number", step);
+  }
+  if (defaultValue < min || defaultValue > max) {
+    fail(`${path}.default_value`, "number within [min, max]", defaultValue);
+  }
+  return {
+    min,
+    max,
+    step,
+    default_value: defaultValue,
+    decimals,
+    suffix: expectString(record["suffix"], `${path}.suffix`),
+  };
+}
+
+function decodeShortcutBinding(value: unknown, path: string): ShortcutBinding {
+  const record = expectRecord(value, path);
+  return {
+    command: expectEnum(HUD_COMMANDS, record["command"], `${path}.command`, "HudCommandId"),
+    code: expectString(record["code"], `${path}.code`),
+    key_label: expectString(record["key_label"], `${path}.key_label`),
+    help_action: expectString(record["help_action"], `${path}.help_action`),
+  };
+}
+
+function decodeHelpEntry(value: unknown, path: string): HelpEntry {
+  const record = expectRecord(value, path);
+  return {
+    keys: expectString(record["keys"], `${path}.keys`),
+    description: expectString(record["description"], `${path}.description`),
+  };
+}
+
+export function decodeHudMetadata(value: unknown): HudMetadata {
+  const record = expectRecord(value, "hud_metadata");
+  const shortcuts = expectArray(record["shortcuts"], "hud_metadata.shortcuts").map(
+    (binding, index) => decodeShortcutBinding(binding, `hud_metadata.shortcuts[${index}]`),
+  );
+  const seenCodes = new Set<string>();
+  for (const [index, binding] of shortcuts.entries()) {
+    if (seenCodes.has(binding.code)) {
+      fail(`hud_metadata.shortcuts[${index}].code`, "unique shortcut code", binding.code);
+    }
+    seenCodes.add(binding.code);
+  }
+  const help = expectArray(record["help"], "hud_metadata.help").map((entry, index) =>
+    decodeHelpEntry(entry, `hud_metadata.help[${index}]`),
+  );
+  return {
+    time_scale: decodeSliderMetadata(record["time_scale"], "hud_metadata.time_scale"),
+    bloom_strength: decodeSliderMetadata(record["bloom_strength"], "hud_metadata.bloom_strength"),
+    shortcuts,
+    help,
+    initial_scene_id: expectInteger(record["initial_scene_id"], "hud_metadata.initial_scene_id"),
+    initial_paused: expectBoolean(record["initial_paused"], "hud_metadata.initial_paused"),
+    initial_show_orbits: expectBoolean(
+      record["initial_show_orbits"],
+      "hud_metadata.initial_show_orbits",
+    ),
+  };
+}
+
 export function decodeSystemsCatalog(value: unknown): readonly SystemSummary[] {
   return expectArray(value, "systems_catalog").map((system, index) =>
     decodeSystemSummary(system, `systems_catalog[${index}]`),
@@ -270,9 +356,12 @@ export function decodeTelemetry(value: unknown): TelemetrySnapshot {
     speed_display: expectString(record["speed_display"], "telemetry.speed_display"),
     mode: expectEnum(FLIGHT_MODES, record["mode"], "telemetry.mode", "FlightMode"),
     cinematic_id: expectInteger(record["cinematic_id"], "telemetry.cinematic_id", -1),
+    selected_scene_id: expectInteger(record["selected_scene_id"], "telemetry.selected_scene_id"),
     cinematic_caption: expectString(record["cinematic_caption"], "telemetry.cinematic_caption"),
     time_scale: expectNumber(record["time_scale"], "telemetry.time_scale"),
     paused: expectBoolean(record["paused"], "telemetry.paused"),
+    show_orbits: expectBoolean(record["show_orbits"], "telemetry.show_orbits"),
+    bloom_strength: expectNumber(record["bloom_strength"], "telemetry.bloom_strength"),
     active_patches: expectInteger(record["active_patches"], "telemetry.active_patches"),
     max_lod_depth: expectInteger(record["max_lod_depth"], "telemetry.max_lod_depth"),
     zoom_progress: zoomProgress,

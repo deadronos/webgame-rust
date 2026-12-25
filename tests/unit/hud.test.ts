@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FlightDeckHud } from "../../src/ui/hud.ts";
+import type { HudMetadata } from "../../src/engine/types.ts";
 import {
   byId,
   createFakeHudClient,
   loadIndexHtmlBody,
   makeTelemetry,
+  sampleHudMetadata,
   sampleSystems,
 } from "./domFixture.ts";
 
 function setup() {
   loadIndexHtmlBody();
-  const { client, calls } = createFakeHudClient();
+  const { client, calls, setTelemetry } = createFakeHudClient();
   const hud = new FlightDeckHud(client);
-  return { hud, calls };
+  const sync = () => hud.updateTelemetry(client.getTelemetry());
+  return { hud, calls, client, setTelemetry, sync };
 }
 
 function planetRow(systemIndex: number, planetIndex: number): HTMLDivElement {
@@ -54,7 +57,7 @@ describe("FlightDeckHud rendering", () => {
     expect(terranButtons).toEqual(["Orbit", "Surface"]);
   });
 
-  it("renders cinematic scene cards with initial selection", () => {
+  it("renders cinematic scene cards with initial selection from telemetry", () => {
     setup();
 
     const cards = Array.from(document.querySelectorAll<HTMLButtonElement>(".scene-card"));
@@ -66,10 +69,31 @@ describe("FlightDeckHud rendering", () => {
     expect(cards[1]?.querySelector(".scene-card-desc")?.textContent).toContain("golden-hour");
   });
 
+  it("initializes controls from metadata and initial authoritative state", () => {
+    setup();
+
+    const timeSlider = byId<HTMLInputElement>("slider-timescale");
+    expect(timeSlider.min).toBe("0");
+    expect(timeSlider.max).toBe("200");
+    expect(timeSlider.step).toBe("0.5");
+    expect(timeSlider.value).toBe("1");
+    expect(byId("out-timescale").textContent).toBe("1.0×");
+
+    const bloomSlider = byId<HTMLInputElement>("slider-bloom");
+    expect(bloomSlider.min).toBe("0");
+    expect(bloomSlider.max).toBe("1.5");
+    expect(bloomSlider.step).toBe("0.02");
+    expect(bloomSlider.value).toBe("0.42");
+    expect(byId("out-bloom").textContent).toBe("0.42");
+
+    expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("true");
+    expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
+    expect(byId("btn-pause").textContent).toBe("Pause");
+    expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("updates telemetry fields, scale gauge, and active highlights", () => {
-    loadIndexHtmlBody();
-    const { client } = createFakeHudClient();
-    const hud = new FlightDeckHud(client);
+    const { hud } = setup();
 
     hud.updateTelemetry(
       makeTelemetry({
@@ -87,6 +111,7 @@ describe("FlightDeckHud rendering", () => {
         zoom_progress: 0.4567,
         mode: "cinematic",
         cinematic_id: 1,
+        selected_scene_id: 1,
         cinematic_caption: "Aurelia Prime · Skimming sunlit Alpine ridges",
       }),
     );
@@ -135,11 +160,62 @@ describe("FlightDeckHud rendering", () => {
     expect(planetRow(0, 3).classList.contains("is-active")).toBe(false);
     expect(cards.every((c) => c.getAttribute("aria-pressed") === "false")).toBe(true);
   });
+
+  it("renders every control from one telemetry snapshot including clamps and external changes", () => {
+    const { hud } = setup();
+
+    hud.updateTelemetry(
+      makeTelemetry({
+        mode: "manual",
+        cinematic_id: -1,
+        selected_scene_id: 2,
+        paused: true,
+        show_orbits: false,
+        time_scale: 200,
+        bloom_strength: 1.5,
+      }),
+    );
+
+    expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("false");
+    expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("true");
+    expect(byId("btn-pause").textContent).toBe("Resume");
+    expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("false");
+
+    const timeSlider = byId<HTMLInputElement>("slider-timescale");
+    expect(timeSlider.value).toBe("200");
+    expect(byId("out-timescale").textContent).toBe("200.0×");
+    const bloomSlider = byId<HTMLInputElement>("slider-bloom");
+    expect(bloomSlider.value).toBe("1.5");
+    expect(byId("out-bloom").textContent).toBe("1.50");
+
+    hud.updateTelemetry(
+      makeTelemetry({
+        mode: "cinematic",
+        cinematic_id: 2,
+        selected_scene_id: 2,
+        paused: false,
+        show_orbits: true,
+        time_scale: 0.5,
+        bloom_strength: 0,
+      }),
+    );
+
+    expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("true");
+    expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
+    expect(byId("btn-pause").textContent).toBe("Pause");
+    expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("true");
+    expect(timeSlider.value).toBe("0.5");
+    expect(byId("out-timescale").textContent).toBe("0.5×");
+    expect(bloomSlider.value).toBe("0");
+    expect(byId("out-bloom").textContent).toBe("0.00");
+    const cards = Array.from(document.querySelectorAll<HTMLButtonElement>(".scene-card"));
+    expect(cards.map((c) => c.getAttribute("aria-pressed"))).toEqual(["false", "false", "true"]);
+  });
 });
 
 describe("FlightDeckHud shortcuts", () => {
-  it("toggles HUD visibility, pause, and orbit overlays", () => {
-    const { hud, calls } = setup();
+  it("toggles HUD visibility, pause, and orbit overlays via metadata shortcuts", () => {
+    const { hud, calls, sync } = setup();
 
     expect(byId<HTMLDivElement>("hud-root").hidden).toBe(false);
     expect(byId<HTMLButtonElement>("hud-restore-btn").hidden).toBe(true);
@@ -152,34 +228,41 @@ describe("FlightDeckHud shortcuts", () => {
 
     hud.handleShortcut("Space");
     expect(calls.setPaused).toEqual([true]);
+    sync();
     expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("true");
     expect(byId("btn-pause").textContent).toBe("Resume");
     expect(byId("a11y-status").textContent).toBe("World simulation paused");
     hud.handleShortcut("Space");
     expect(calls.setPaused).toEqual([true, false]);
+    sync();
     expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
     expect(byId("btn-pause").textContent).toBe("Pause");
     expect(byId("a11y-status").textContent).toBe("World simulation resumed");
 
     hud.handleShortcut("KeyO");
     expect(calls.setShowOrbits).toEqual([false]);
+    sync();
     expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("false");
     expect(byId("a11y-status").textContent).toBe("Orbital arcs hidden");
     hud.handleShortcut("KeyO");
     expect(calls.setShowOrbits).toEqual([false, true]);
+    sync();
     expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("true");
+    expect(byId("a11y-status").textContent).toBe("Orbital arcs shown");
   });
 
   it("toggles cinematic control and cycles or launches scenes", () => {
-    const { hud, calls } = setup();
+    const { hud, calls, sync } = setup();
 
     hud.handleShortcut("KeyC");
     expect(calls.exitCinematic).toHaveLength(1);
+    sync();
     expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("false");
     expect(byId("a11y-status").textContent).toBe("Manual flight control active");
 
     hud.handleShortcut("KeyC");
     expect(calls.startCinematic).toEqual([0]);
+    sync();
     expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("true");
     expect(byId("a11y-status").textContent).toBe("Started cinematic: Grand Galactic Odyssey");
 
@@ -202,29 +285,41 @@ describe("FlightDeckHud shortcuts", () => {
   });
 
   it("keeps the current scene id for resuming after telemetry updates", () => {
-    const { hud, calls } = setup();
-    hud.updateTelemetry(makeTelemetry({ mode: "cinematic", cinematic_id: 2 }));
+    const { hud, calls, setTelemetry, sync } = setup();
+    setTelemetry(makeTelemetry({ mode: "cinematic", cinematic_id: 2, selected_scene_id: 2 }));
+    sync();
     hud.handleShortcut("KeyC");
     expect(calls.exitCinematic).toHaveLength(1);
+    sync();
     hud.handleShortcut("KeyC");
     expect(calls.startCinematic).toEqual([2]);
   });
 });
 
 describe("FlightDeckHud controls", () => {
-  it("wires toolbar buttons to client commands", () => {
-    const { calls } = setup();
+  it("wires toolbar buttons to client commands and renders only from snapshots", () => {
+    const { hud, calls, sync } = setup();
 
     byId("btn-pause").click();
     expect(calls.setPaused).toEqual([true]);
+    // No optimistic local flag: the HUD waits for the authoritative snapshot.
+    expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
+    expect(byId("btn-pause").textContent).toBe("Pause");
+    sync();
     expect(byId("btn-pause").textContent).toBe("Resume");
     byId("btn-pause").click();
     expect(calls.setPaused).toEqual([true, false]);
+    sync();
+    expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
 
     byId("btn-orbits").click();
     expect(calls.setShowOrbits).toEqual([false]);
+    sync();
+    expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("false");
     byId("btn-orbits").click();
     expect(calls.setShowOrbits).toEqual([false, true]);
+    sync();
+    expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("true");
 
     byId("btn-next-scene").click();
     expect(calls.startCinematic).toEqual([1]);
@@ -232,8 +327,11 @@ describe("FlightDeckHud controls", () => {
 
     byId("btn-cinematic").click();
     expect(calls.exitCinematic).toHaveLength(1);
+    sync();
     byId("btn-cinematic").click();
     expect(calls.startCinematic).toEqual([1, 1]);
+    sync();
+    expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("true");
 
     byId("btn-hide-hud").click();
     expect(byId<HTMLDivElement>("hud-root").hidden).toBe(true);
@@ -241,10 +339,11 @@ describe("FlightDeckHud controls", () => {
     byId("hud-restore-btn").click();
     expect(byId<HTMLDivElement>("hud-root").hidden).toBe(false);
     expect(byId<HTMLButtonElement>("hud-restore-btn").hidden).toBe(true);
+    void hud;
   });
 
-  it("wires zoom preset buttons and range sliders", () => {
-    const { calls } = setup();
+  it("wires zoom preset buttons and range sliders without local output mutation", () => {
+    const { calls, sync } = setup();
 
     const timeScaleLabel = document.querySelector('label[for="slider-timescale"]');
     expect(timeScaleLabel?.textContent).toContain("World Time Scale");
@@ -263,16 +362,23 @@ describe("FlightDeckHud controls", () => {
     timeSlider.value = "12.5";
     timeSlider.dispatchEvent(new Event("input", { bubbles: true }));
     expect(calls.setTimeScale).toEqual([12.5]);
+    // Output/state update arrives with telemetry, not from the input handler.
+    expect(byId("out-timescale").textContent).toBe("1.0×");
+    sync();
     expect(byId("out-timescale").textContent).toBe("12.5×");
+    expect(timeSlider.value).toBe("12.5");
     timeSlider.value = "0";
     timeSlider.dispatchEvent(new Event("input", { bubbles: true }));
     expect(calls.setTimeScale).toEqual([12.5, 0]);
+    sync();
     expect(byId("out-timescale").textContent).toBe("0.0×");
 
     const bloomSlider = byId<HTMLInputElement>("slider-bloom");
     bloomSlider.value = "0.8";
     bloomSlider.dispatchEvent(new Event("input", { bubbles: true }));
     expect(calls.setBloomStrength).toEqual([0.8]);
+    expect(byId("out-bloom").textContent).toBe("0.42");
+    sync();
     expect(byId("out-bloom").textContent).toBe("0.80");
   });
 
@@ -430,19 +536,64 @@ describe("FlightDeckHud metadata-driven views", () => {
         announcement: "Jumping to galaxy",
       },
     ];
-    const { client, calls } = createFakeHudClient({ scenes, zoomPresets });
+    const metadata: HudMetadata = {
+      ...sampleHudMetadata,
+      time_scale: { ...sampleHudMetadata.time_scale, max: 80, step: 2, default_value: 4 },
+      bloom_strength: { ...sampleHudMetadata.bloom_strength, max: 0.9, step: 0.1 },
+      shortcuts: [
+        {
+          command: "toggle_pause",
+          code: "KeyP",
+          key_label: "P",
+          help_action: "Pause World",
+        },
+      ],
+      help: [
+        { keys: "Custom Keys", description: "Custom help from metadata" },
+        { keys: "X / Z", description: "Launch Curated Cinematic Flyover" },
+      ],
+      initial_scene_id: 4,
+    };
+    const { client, calls } = createFakeHudClient({
+      scenes,
+      zoomPresets,
+      metadata,
+      telemetry: makeTelemetry({ cinematic_id: 4, selected_scene_id: 4 }),
+    });
     const hud = new FlightDeckHud(client);
 
     const cards = Array.from(document.querySelectorAll<HTMLButtonElement>(".scene-card"));
     expect(cards.map((card) => card.dataset["sceneId"])).toEqual(["4", "7"]);
     expect(cards.map((card) => card.querySelector(".scene-key")?.textContent)).toEqual(["X", "Z"]);
-    expect(cards[0]?.getAttribute("aria-pressed")).toBe("false");
+    // Initial pressed state follows telemetry/metadata, not a hard-coded scene 0.
+    expect(cards[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(cards[1]?.getAttribute("aria-pressed")).toBe("false");
 
     hud.handleShortcut("KeyZ");
     expect(calls.startCinematic).toEqual([7]);
     expect(byId("a11y-status").textContent).toBe("Started cinematic: Later Scene");
     hud.handleShortcut("Digit1");
     expect(calls.startCinematic).toEqual([7]);
+
+    const pauseSlider = byId<HTMLInputElement>("slider-timescale");
+    expect(pauseSlider.max).toBe("80");
+    expect(pauseSlider.step).toBe("2");
+    expect(byId("out-timescale").textContent).toBe("1.0×");
+    expect(byId<HTMLInputElement>("slider-bloom").max).toBe("0.9");
+    expect(byId<HTMLInputElement>("slider-bloom").step).toBe("0.1");
+
+    const helpRows = Array.from(
+      document.querySelectorAll<HTMLDivElement>("#keybind-grid .keybind"),
+    );
+    expect(helpRows.map((row) => row.querySelector("span")?.textContent)).toEqual([
+      "Custom Keys",
+      "X / Z",
+    ]);
+    expect(helpRows[0]?.querySelector("strong")?.textContent).toBe("Custom help from metadata");
+
+    // Shortcut codes are metadata-driven rather than a hard-coded switch.
+    hud.handleShortcut("KeyP");
+    expect(calls.setPaused).toEqual([true]);
 
     const zoomButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-zoom]"));
     expect(zoomButtons).toHaveLength(4);

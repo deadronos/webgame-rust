@@ -87,7 +87,6 @@ async function bootstrap(): Promise<void> {
     });
 
     hud = new FlightDeckHud(client);
-    hud.updateTelemetry(client.getTelemetry());
     if (!polyfills.allReady) {
       hud.announce("Some optional interface controls are unavailable on this browser.");
     }

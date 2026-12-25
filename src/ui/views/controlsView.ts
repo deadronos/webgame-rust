@@ -1,5 +1,10 @@
 import type { HudCommands } from "../hudContract.ts";
-import type { ZoomPresetSummary } from "../../engine/types.ts";
+import type {
+  HudMetadata,
+  SliderMetadata,
+  TelemetrySnapshot,
+  ZoomPresetSummary,
+} from "../../engine/types.ts";
 
 export interface ControlsElements {
   readonly hudRoot: HTMLElement;
@@ -15,6 +20,7 @@ export interface ControlsElements {
   readonly outTimeScale: HTMLOutputElement;
   readonly sliderBloom: HTMLInputElement;
   readonly outBloom: HTMLOutputElement;
+  readonly keybindGrid: HTMLElement;
 }
 
 export interface ControlsHandlers {
@@ -27,43 +33,105 @@ export interface ControlsHandlers {
 }
 
 export interface ControlsView {
-  isCinematicPressed(): boolean;
-  setCinematicPressed(pressed: boolean): void;
-  setPausedButton(paused: boolean): void;
-  setOrbitsButton(visible: boolean): void;
-  setHudVisible(visible: boolean): void;
+  render(telemetry: TelemetrySnapshot, hudVisible: boolean): void;
+}
+
+function formatSliderOutput(spec: SliderMetadata, value: number): string {
+  return `${value.toFixed(spec.decimals)}${spec.suffix}`;
+}
+
+function sliderInputValue(spec: SliderMetadata, value: number): string {
+  const clamped = Math.min(spec.max, Math.max(spec.min, value));
+  return String(Number(clamped.toFixed(spec.decimals)));
+}
+
+function configureSlider(slider: HTMLInputElement, spec: SliderMetadata): void {
+  slider.min = String(spec.min);
+  slider.max = String(spec.max);
+  slider.step = String(spec.step);
+  slider.value = sliderInputValue(spec, spec.default_value);
+}
+
+function renderSlider(
+  slider: HTMLInputElement,
+  output: HTMLOutputElement,
+  spec: SliderMetadata,
+  value: number,
+): void {
+  slider.value = sliderInputValue(spec, value);
+  output.textContent = formatSliderOutput(spec, value);
+}
+
+function renderPresetButtons(
+  container: HTMLElement,
+  presets: readonly ZoomPresetSummary[],
+  className: string,
+  commands: HudCommands,
+  handlers: ControlsHandlers,
+  signal: AbortSignal,
+): void {
+  container.replaceChildren();
+  for (const preset of presets) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.dataset["zoom"] = String(preset.level);
+    button.title = preset.title;
+    button.textContent = preset.label;
+    button.addEventListener(
+      "click",
+      () => {
+        commands.zoomPreset(preset.level);
+        handlers.announce(preset.announcement);
+      },
+      { signal },
+    );
+    container.append(button);
+  }
+}
+
+function renderKeybindHelp(container: HTMLElement, help: HudMetadata["help"]): void {
+  container.replaceChildren();
+  for (const entry of help) {
+    const row = document.createElement("div");
+    row.className = "keybind";
+    const keys = document.createElement("span");
+    keys.textContent = entry.keys;
+    const description = document.createElement("strong");
+    description.textContent = entry.description;
+    row.append(keys, description);
+    container.append(row);
+  }
 }
 
 export function bindControlsView(
   elements: ControlsElements,
   presets: readonly ZoomPresetSummary[],
+  metadata: HudMetadata,
   commands: HudCommands,
   handlers: ControlsHandlers,
   signal: AbortSignal,
 ): ControlsView {
-  const renderPresetButtons = (container: HTMLElement, className: string): void => {
-    container.replaceChildren();
-    for (const preset of presets) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = className;
-      button.dataset["zoom"] = String(preset.level);
-      button.title = preset.title;
-      button.textContent = preset.label;
-      button.addEventListener(
-        "click",
-        () => {
-          commands.zoomPreset(preset.level);
-          handlers.announce(preset.announcement);
-        },
-        { signal },
-      );
-      container.append(button);
-    }
-  };
+  renderPresetButtons(
+    elements.scalePresetContainer,
+    presets,
+    "scale-step",
+    commands,
+    handlers,
+    signal,
+  );
+  renderPresetButtons(
+    elements.toolbarPresetContainer,
+    presets,
+    "tb-btn",
+    commands,
+    handlers,
+    signal,
+  );
+  renderKeybindHelp(elements.keybindGrid, metadata.help);
 
-  renderPresetButtons(elements.scalePresetContainer, "scale-step");
-  renderPresetButtons(elements.toolbarPresetContainer, "tb-btn");
+  configureSlider(elements.sliderTimeScale, metadata.time_scale);
+  configureSlider(elements.sliderBloom, metadata.bloom_strength);
 
   elements.btnCinematic.addEventListener("click", handlers.toggleCinematic, { signal });
   elements.btnNextScene.addEventListener("click", handlers.nextScene, { signal });
@@ -76,8 +144,9 @@ export function bindControlsView(
     "input",
     () => {
       const value = Number(elements.sliderTimeScale.value);
-      elements.outTimeScale.textContent = `${value.toFixed(1)}×`;
-      commands.setTimeScale(value);
+      if (Number.isFinite(value)) {
+        commands.setTimeScale(value);
+      }
     },
     { signal },
   );
@@ -86,29 +155,35 @@ export function bindControlsView(
     "input",
     () => {
       const value = Number(elements.sliderBloom.value);
-      elements.outBloom.textContent = value.toFixed(2);
-      commands.setBloomStrength(value);
+      if (Number.isFinite(value)) {
+        commands.setBloomStrength(value);
+      }
     },
     { signal },
   );
 
   return {
-    isCinematicPressed(): boolean {
-      return elements.btnCinematic.getAttribute("aria-pressed") === "true";
-    },
-    setCinematicPressed(pressed: boolean): void {
-      elements.btnCinematic.setAttribute("aria-pressed", String(pressed));
-    },
-    setPausedButton(paused: boolean): void {
-      elements.btnPause.setAttribute("aria-pressed", String(paused));
-      elements.btnPause.textContent = paused ? "Resume" : "Pause";
-    },
-    setOrbitsButton(visible: boolean): void {
-      elements.btnOrbits.setAttribute("aria-pressed", String(visible));
-    },
-    setHudVisible(visible: boolean): void {
-      elements.hudRoot.hidden = !visible;
-      elements.hudRestoreBtn.hidden = visible;
+    render(telemetry: TelemetrySnapshot, hudVisible: boolean): void {
+      elements.btnCinematic.setAttribute("aria-pressed", String(telemetry.mode === "cinematic"));
+      elements.btnPause.setAttribute("aria-pressed", String(telemetry.paused));
+      elements.btnPause.textContent = telemetry.paused ? "Resume" : "Pause";
+      elements.btnOrbits.setAttribute("aria-pressed", String(telemetry.show_orbits));
+
+      renderSlider(
+        elements.sliderTimeScale,
+        elements.outTimeScale,
+        metadata.time_scale,
+        telemetry.time_scale,
+      );
+      renderSlider(
+        elements.sliderBloom,
+        elements.outBloom,
+        metadata.bloom_strength,
+        telemetry.bloom_strength,
+      );
+
+      elements.hudRoot.hidden = !hudVisible;
+      elements.hudRestoreBtn.hidden = hudVisible;
     },
   };
 }

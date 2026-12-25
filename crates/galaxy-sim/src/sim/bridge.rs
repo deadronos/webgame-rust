@@ -13,6 +13,41 @@ use crate::sim::scale;
 pub use crate::sim::scale::ScaleRegime;
 pub use crate::sim::universe::PlanetArchetype;
 
+/// Shared flight-control limits and defaults. The engine setter/clamp paths, telemetry,
+/// and HUD slider metadata all read these single-source values.
+pub const TIME_SCALE_MIN: f64 = 0.0;
+pub const TIME_SCALE_MAX: f64 = 200.0;
+pub const TIME_SCALE_STEP: f64 = 0.5;
+pub const DEFAULT_TIME_SCALE: f64 = 1.0;
+pub const TIME_SCALE_DECIMALS: u8 = 1;
+
+pub const BLOOM_STRENGTH_MIN: f64 = 0.0;
+pub const BLOOM_STRENGTH_MAX: f64 = 1.5;
+pub const BLOOM_STRENGTH_STEP: f64 = 0.02;
+pub const DEFAULT_BLOOM_STRENGTH: f64 = 0.42;
+pub const BLOOM_STRENGTH_DECIMALS: u8 = 2;
+
+pub const DEFAULT_PAUSED: bool = false;
+pub const DEFAULT_SHOW_ORBITS: bool = true;
+
+/// Clamp/sanitize a world time scale; non-finite inputs collapse to the minimum (`0`).
+pub fn clamp_time_scale(scale: f64) -> f64 {
+    if scale.is_finite() {
+        scale.clamp(TIME_SCALE_MIN, TIME_SCALE_MAX)
+    } else {
+        TIME_SCALE_MIN
+    }
+}
+
+/// Clamp/sanitize HDR bloom strength; non-finite inputs collapse to the minimum (`0`).
+pub fn clamp_bloom_strength(strength: f32) -> f32 {
+    if strength.is_finite() {
+        strength.clamp(BLOOM_STRENGTH_MIN as f32, BLOOM_STRENGTH_MAX as f32)
+    } else {
+        BLOOM_STRENGTH_MIN as f32
+    }
+}
+
 /// Current camera/flight mode as a semantic tag (never a display label).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -169,6 +204,59 @@ pub struct SystemSummary {
     pub planets: Vec<PlanetSummary>,
 }
 
+/// Fixed HUD command actions that can be bound to keyboard shortcuts from metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum HudCommandId {
+    ToggleHud,
+    ToggleCinematic,
+    NextScene,
+    TogglePause,
+    ToggleOrbits,
+}
+
+/// One keyboard shortcut binding for a fixed HUD command.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct ShortcutBinding {
+    pub command: HudCommandId,
+    // Browser `KeyboardEvent.code` value (for example `KeyH`).
+    pub code: String,
+    // Human-readable key label shown in shortcut help.
+    pub key_label: String,
+    // Short phrase used to generate the combined shortcut help row.
+    pub help_action: String,
+}
+
+/// One rendered row in the Controls dialog keyboard/mouse shortcut help grid.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct HelpEntry {
+    pub keys: String,
+    pub description: String,
+}
+
+/// Range attributes/defaults/formatting for one HUD slider.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct SliderMetadata {
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub default_value: f64,
+    pub decimals: u8,
+    pub suffix: String,
+}
+
+/// Single-source HUD control metadata exposed to TypeScript.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct HudMetadata {
+    pub time_scale: SliderMetadata,
+    pub bloom_strength: SliderMetadata,
+    pub shortcuts: Vec<ShortcutBinding>,
+    pub help: Vec<HelpEntry>,
+    pub initial_scene_id: u32,
+    pub initial_paused: bool,
+    pub initial_show_orbits: bool,
+}
+
 /// Curated cinematic scene metadata, including its explicit order and shortcut binding.
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct SceneSummary {
@@ -198,9 +286,13 @@ pub struct TelemetrySnapshot {
     pub speed_display: String,
     pub mode: FlightMode,
     pub cinematic_id: i32,
+    // Persistent selected scene id used when resuming cinematic mode after manual flight.
+    pub selected_scene_id: u32,
     pub cinematic_caption: String,
     pub time_scale: f64,
     pub paused: bool,
+    pub show_orbits: bool,
+    pub bloom_strength: f64,
     pub active_patches: usize,
     pub max_lod_depth: u8,
     // Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.
@@ -235,6 +327,11 @@ pub fn typescript_contract() -> String {
         PlanetSummary::decl(&cfg),
         SystemSummary::decl(&cfg),
         SceneSummary::decl(&cfg),
+        HudCommandId::decl(&cfg),
+        ShortcutBinding::decl(&cfg),
+        HelpEntry::decl(&cfg),
+        SliderMetadata::decl(&cfg),
+        HudMetadata::decl(&cfg),
         TelemetrySnapshot::decl(&cfg),
     ];
 
@@ -298,6 +395,11 @@ mod tests {
             "PlanetSummary",
             "SystemSummary",
             "SceneSummary",
+            "HudCommandId",
+            "ShortcutBinding",
+            "HelpEntry",
+            "SliderMetadata",
+            "HudMetadata",
             "TelemetrySnapshot",
         ] {
             assert!(
@@ -306,5 +408,33 @@ mod tests {
             );
         }
         assert!(contract.contains("gas_giant"));
+    }
+
+    #[test]
+    fn control_limits_clamp_and_sanitize_non_finite_values() {
+        assert_eq!(clamp_time_scale(-5.0), TIME_SCALE_MIN);
+        assert_eq!(clamp_time_scale(1e9), TIME_SCALE_MAX);
+        assert_eq!(clamp_time_scale(12.5), 12.5);
+        assert_eq!(clamp_time_scale(f64::NAN), TIME_SCALE_MIN);
+        assert_eq!(clamp_time_scale(f64::INFINITY), TIME_SCALE_MIN);
+
+        assert_eq!(clamp_bloom_strength(-1.0), BLOOM_STRENGTH_MIN as f32);
+        assert_eq!(clamp_bloom_strength(9.0), BLOOM_STRENGTH_MAX as f32);
+        assert!((clamp_bloom_strength(0.75) - 0.75).abs() < 1e-6);
+        assert_eq!(clamp_bloom_strength(f32::NAN), BLOOM_STRENGTH_MIN as f32);
+        assert_eq!(
+            clamp_bloom_strength(f32::INFINITY),
+            BLOOM_STRENGTH_MIN as f32
+        );
+
+        const {
+            assert!(TIME_SCALE_MIN <= DEFAULT_TIME_SCALE && DEFAULT_TIME_SCALE <= TIME_SCALE_MAX);
+            assert!(
+                BLOOM_STRENGTH_MIN <= DEFAULT_BLOOM_STRENGTH
+                    && DEFAULT_BLOOM_STRENGTH <= BLOOM_STRENGTH_MAX
+            );
+            assert!(TIME_SCALE_STEP > 0.0);
+            assert!(BLOOM_STRENGTH_STEP > 0.0);
+        }
     }
 }

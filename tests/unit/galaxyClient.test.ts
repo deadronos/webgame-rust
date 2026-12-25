@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TelemetrySnapshot } from "../../src/engine/types.ts";
+import { sampleHudMetadata } from "./domFixture.ts";
 
 const fake = vi.hoisted(() => {
   interface FakeEngineRecord {
@@ -8,6 +9,7 @@ const fake = vi.hoisted(() => {
     catalog: unknown;
     scenes: unknown;
     zoomPresets: unknown;
+    hudMetadata: unknown;
     telemetry: unknown;
     telemetryCalls: number;
     tickDeltas: number[];
@@ -42,9 +44,12 @@ const fake = vi.hoisted(() => {
     speed_display: "1 c",
     mode: "cinematic",
     cinematic_id: 0,
+    selected_scene_id: 0,
     cinematic_caption: "Grand Galactic Odyssey",
     time_scale: 1,
     paused: false,
+    show_orbits: true,
+    bloom_strength: 0.42,
     active_patches: 6,
     max_lod_depth: 0,
     zoom_progress: 0.9,
@@ -60,6 +65,7 @@ const fake = vi.hoisted(() => {
     catalog: unknown = [];
     scenes: unknown = [];
     zoomPresets: unknown = [];
+    hudMetadata: unknown = {};
     telemetry: unknown = defaultTelemetry;
     telemetryCalls = 0;
     tickDeltas: number[] = [];
@@ -93,6 +99,10 @@ const fake = vi.hoisted(() => {
 
     get_zoom_presets(): unknown {
       return this.zoomPresets;
+    }
+
+    get_hud_metadata(): unknown {
+      return this.hudMetadata;
     }
 
     get_telemetry(): unknown {
@@ -409,11 +419,13 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     engine.catalog = catalog;
     engine.scenes = scenes;
     engine.zoomPresets = zoomPresets;
+    engine.hudMetadata = sampleHudMetadata;
     engine.telemetry = snapshot;
 
     expect(client.getSystemsCatalog()).toEqual(catalog);
     expect(client.getCinematicScenes()).toEqual(scenes);
     expect(client.getZoomPresets()).toEqual(zoomPresets);
+    expect(client.getHudMetadata()).toEqual(sampleHudMetadata);
     expect(client.getTelemetry()).toEqual(snapshot);
 
     client.startCinematic(3);
@@ -486,6 +498,12 @@ describe("GalaxyClient lifecycle and frame loop", () => {
 
     engine.zoomPresets = [{ id: "surface", level: 5, label: "Surface" }];
     expect(() => client.getZoomPresets()).toThrowError(/level/);
+
+    engine.hudMetadata = {
+      ...sampleHudMetadata,
+      time_scale: { ...sampleHudMetadata.time_scale, max: -1 },
+    };
+    expect(() => client.getHudMetadata()).toThrowError(/hud_metadata\.time_scale\.max/);
   });
 
   it("updates canvas size and engine resolution from ResizeObserver callbacks", async () => {

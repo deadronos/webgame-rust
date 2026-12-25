@@ -21,5 +21,15 @@ export type SystemSummary = { index: number, name: string, sector: string, spect
 
 export type SceneSummary = { id: number, order: number, shortcut_code: string, shortcut_label: string, name: string, description: string, };
 
-export type TelemetrySnapshot = { system_index: number, system_name: string, sector_name: string, planet_index: number, planet_name: string, planet_subtitle: string, planet_archetype: PlanetArchetype, planet_archetype_label: string, scale_regime: ScaleRegime, scale_regime_label: string, altitude_display: string, speed_display: string, mode: FlightMode, cinematic_id: number, cinematic_caption: string, time_scale: number, paused: boolean, active_patches: number, max_lod_depth: number, zoom_progress: number, };
+export type HudCommandId = "toggle_hud" | "toggle_cinematic" | "next_scene" | "toggle_pause" | "toggle_orbits";
+
+export type ShortcutBinding = { command: HudCommandId, code: string, key_label: string, help_action: string, };
+
+export type HelpEntry = { keys: string, description: string, };
+
+export type SliderMetadata = { min: number, max: number, step: number, default_value: number, decimals: number, suffix: string, };
+
+export type HudMetadata = { time_scale: SliderMetadata, bloom_strength: SliderMetadata, shortcuts: Array<ShortcutBinding>, help: Array<HelpEntry>, initial_scene_id: number, initial_paused: boolean, initial_show_orbits: boolean, };
+
+export type TelemetrySnapshot = { system_index: number, system_name: string, sector_name: string, planet_index: number, planet_name: string, planet_subtitle: string, planet_archetype: PlanetArchetype, planet_archetype_label: string, scale_regime: ScaleRegime, scale_regime_label: string, altitude_display: string, speed_display: string, mode: FlightMode, cinematic_id: number, selected_scene_id: number, cinematic_caption: string, time_scale: number, paused: boolean, show_orbits: boolean, bloom_strength: number, active_patches: number, max_lod_depth: number, zoom_progress: number, };
 

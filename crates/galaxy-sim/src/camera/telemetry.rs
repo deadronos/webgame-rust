@@ -138,6 +138,7 @@ impl CameraController {
             } else {
                 -1
             },
+            selected_scene_id: self.cinematic_scene as u32,
             cinematic_caption: if self.mode == CameraMode::Cinematic {
                 self.cinematic_caption.clone()
             } else if self.mode == CameraMode::Warp {
@@ -151,6 +152,8 @@ impl CameraController {
             },
             time_scale: self.time_scale,
             paused: self.paused,
+            show_orbits: self.show_orbits,
+            bloom_strength: f64::from(self.bloom_strength),
             active_patches,
             max_lod_depth,
             zoom_progress,

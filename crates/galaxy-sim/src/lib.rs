@@ -10,9 +10,11 @@ use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
 use crate::camera::CameraController;
-use crate::content::{CinematicScene, all_scene_summaries};
+use crate::content::{CinematicScene, all_scene_summaries, hud_metadata};
 use crate::render::Renderer;
-use crate::sim::bridge::{ZoomPreset, zoom_preset_summaries};
+use crate::sim::bridge::{
+    ZoomPreset, clamp_bloom_strength, clamp_time_scale, zoom_preset_summaries,
+};
 use crate::sim::universe::GalaxyUniverse;
 
 #[cfg(test)]
@@ -101,6 +103,11 @@ impl GalaxyEngine {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Return single-source HUD control metadata (slider limits, shortcuts, help, initial state).
+    pub fn get_hud_metadata(&self) -> Result<JsValue, JsValue> {
+        serde_wasm_bindgen::to_value(&hud_metadata()).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Return live telemetry for the HUD (altitude, scale regime, active LOD patches, target info).
     pub fn get_telemetry(&self) -> Result<JsValue, JsValue> {
         let t = self.camera.telemetry(
@@ -177,11 +184,7 @@ impl GalaxyEngine {
 
     /// Set the world/simulation clock scale (`[0, 200]`); does not affect camera/ornament clocks.
     pub fn set_time_scale(&mut self, scale: f64) {
-        self.camera.time_scale = if scale.is_finite() {
-            scale.clamp(0.0, 200.0)
-        } else {
-            0.0
-        };
+        self.camera.time_scale = clamp_time_scale(scale);
     }
 
     /// Pause/resume the world simulation clock only (orbits, rotation, world shaders).
@@ -195,7 +198,7 @@ impl GalaxyEngine {
     }
 
     pub fn set_bloom_strength(&mut self, strength: f32) {
-        self.camera.bloom_strength = strength.clamp(0.0, 1.5);
+        self.camera.bloom_strength = clamp_bloom_strength(strength);
     }
 }
 

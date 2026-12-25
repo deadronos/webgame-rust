@@ -81,7 +81,6 @@
               id="btn-cinematic"
               type="button"
               class="tb-btn tb-accent"
-              aria-pressed="true"
               title="Toggle cinematic autopilot (C)"
             >
               Cinematic
@@ -107,7 +106,6 @@
               id="btn-pause"
               type="button"
               class="tb-btn"
-              aria-pressed="false"
               title="Pause or resume world simulation (orbits, rotation, and world shaders) (Space)"
             >
               Pause
@@ -116,7 +114,6 @@
               id="btn-orbits"
               type="button"
               class="tb-btn"
-              aria-pressed="true"
               title="Toggle orbital path arcs (O)"
             >
               Orbits
@@ -248,15 +245,11 @@
         <div class="control-group">
           <label for="slider-timescale">
             <span>World Time Scale</span>
-            <output id="out-timescale">1.0×</output>
+            <output id="out-timescale"></output>
           </label>
           <input
             id="slider-timescale"
             type="range"
-            min="0"
-            max="50"
-            step="0.5"
-            value="1"
             title="Scales world time only: orbits, rotation, clouds, waves, and world shaders"
           />
           <p class="control-hint">
@@ -268,31 +261,12 @@
         <div class="control-group">
           <label for="slider-bloom">
             <span>HDR Bloom Intensity</span>
-            <output id="out-bloom">0.42</output>
+            <output id="out-bloom"></output>
           </label>
-          <input id="slider-bloom" type="range" min="0" max="1.1" step="0.02" value="0.42" />
+          <input id="slider-bloom" type="range" />
         </div>
 
-        <div class="keybind-grid" aria-label="Keyboard and mouse shortcuts">
-          <div class="keybind">
-            <span>Scroll Wheel</span><strong>Seamless Log Zoom (120 kly ↔ Surface)</strong>
-          </div>
-          <div class="keybind">
-            <span>Left Drag</span><strong>Orbit / Glide Across Surface</strong>
-          </div>
-          <div class="keybind"><span>Right Drag</span><strong>Tilt Horizon Look Angle</strong></div>
-          <div class="keybind">
-            <span>W / S / A / D</span><strong>Zoom &amp; Lateral Flight (Shift = Boost)</strong>
-          </div>
-          <div class="keybind"><span>Q / E</span><strong>Latitude Glide</strong></div>
-          <div class="keybind">
-            <span>1 – 7</span><strong>Launch Curated Cinematic Flyover</strong>
-          </div>
-          <div class="keybind">
-            <span>C / Space / O / H</span
-            ><strong>Cinematic · Pause World · Orbits · Toggle HUD</strong>
-          </div>
-        </div>
+        <div id="keybind-grid" class="keybind-grid" aria-label="Keyboard and mouse shortcuts"></div>
       </div>
     </dialog>
 

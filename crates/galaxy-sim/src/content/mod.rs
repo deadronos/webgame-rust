@@ -7,4 +7,4 @@
 pub mod catalog;
 pub mod scenes;
 
-pub use scenes::{CinematicScene, all_scene_summaries};
+pub use scenes::{CinematicScene, all_scene_summaries, hud_metadata};

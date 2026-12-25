@@ -1,4 +1,5 @@
 import type {
+  HudMetadata,
   SceneSummary,
   SystemSummary,
   TelemetrySnapshot,
@@ -13,6 +14,7 @@ export interface HudQueries {
   getSystemsCatalog(): readonly SystemSummary[];
   getCinematicScenes(): readonly SceneSummary[];
   getZoomPresets(): readonly ZoomPresetSummary[];
+  getHudMetadata(): HudMetadata;
   getTelemetry(): TelemetrySnapshot;
 }
 

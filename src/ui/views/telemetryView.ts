@@ -10,7 +10,6 @@ export interface TelemetryElements {
   readonly scaleFill: HTMLElement;
   readonly scaleThumb: HTMLElement;
   readonly caption: HTMLElement;
-  readonly cinematicButton: HTMLButtonElement;
 }
 
 export function renderTelemetry(elements: TelemetryElements, telemetry: TelemetrySnapshot): void {
@@ -28,7 +27,6 @@ export function renderTelemetry(elements: TelemetryElements, telemetry: Telemetr
   elements.scaleFill.style.width = pct;
   elements.scaleThumb.style.left = pct;
   elements.caption.textContent = telemetry.cinematic_caption;
-  elements.cinematicButton.setAttribute("aria-pressed", String(telemetry.mode === "cinematic"));
 }
 
 export function renderStatus(status: HTMLElement, message: string): void {
