@@ -67,13 +67,14 @@ npm run test:e2e
   - `terrain.rs`: procedural terrain finiteness/bounds/determinism across all archetypes, ocean radius clamping, cube-sphere face seams, quadtree split/merge hysteresis and max-depth behavior, node partitioning.
   - `scale.rs`: unit-frame conversions, physical vs. stylized visual radii, zoom clamps/progress monotonicity, preset regime reachability, documented system/galaxy handoff weights and continuity, README 120,000 ly reachability for every body, visual-orbit framing, and render/telemetry scale-path parity.
   - `renderer.rs`: planet rotation matrix helpers and scale-model visual radius regression checks.
+  - `shaders.rs`: composed GLSL header/order checks and shared noise/color chunk deduplication guards. GLSL sources live under `crates/galaxy-sim/src/shaders/`; see [docs/shaders.md](docs/shaders.md) for layout and how to edit/add materials.
   - `camera.rs`: scene catalog, cinematic targets, manual control handoff, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, deterministic cinematic pose validity, telemetry regimes/unit formatting, zoom progress, render-frame scale parity, world-space velocity estimator/reset/smoothing, pause/time-scale clock scoping, bounded delta/stepping determinism, and orbit/rotation/ornament wrap continuity.
 - `tests/unit/*.test.ts`
   - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, shared wall-delta clamp/zero-delta/tab-visibility timestamp reset, resize handling, dispose cleanup, key-bit mapping, shortcut guards, pointer drag/pinch/wheel input.
   - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, shortcuts, toolbar buttons, world-time copy/sliders, atlas warps, and scene launch controls.
   - `polyfills.test.ts`: conditional popover/invoker polyfill loading and toolbar focusgroup fallback (keyboard navigation, orientation, RTL).
 - `tests/e2e/smoke.spec.ts`
-  - Headless Chromium with WebGL2: loads the production bundle, verifies the canvas draws non-blank pixels with no console/page errors, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.
+  - Headless Chromium with WebGL2: loads the production bundle (compiling and linking every shader program through `Renderer::new`), verifies the canvas draws non-blank pixels with no console/page errors, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.
 
 ## CI gates
 
