@@ -1,6 +1,7 @@
 use glam::DVec3;
 use serde::Serialize;
 
+use crate::bridge::{FlightMode, SceneSummary, TelemetrySnapshot};
 use crate::math::smoothstep;
 use crate::renderer::{RenderFrame, planet_rotation_mat3_d};
 use crate::scale::{self, ScaleRegime, ScaleSample};
@@ -63,15 +64,16 @@ pub enum CinematicScene {
 }
 
 impl CinematicScene {
-    pub fn from_id(id: u32) -> Self {
+    pub fn from_id(id: u32) -> Option<Self> {
         match id {
-            0 => Self::GrandOdyssey,
-            1 => Self::AureliaCanyon,
-            2 => Self::BorealisRings,
-            3 => Self::PyrosMagma,
-            4 => Self::TitanisMoonrise,
-            5 => Self::VesperaBiolum,
-            _ => Self::GalaxyPanorama,
+            0 => Some(Self::GrandOdyssey),
+            1 => Some(Self::AureliaCanyon),
+            2 => Some(Self::BorealisRings),
+            3 => Some(Self::PyrosMagma),
+            4 => Some(Self::TitanisMoonrise),
+            5 => Some(Self::VesperaBiolum),
+            6 => Some(Self::GalaxyPanorama),
+            _ => None,
         }
     }
 
@@ -106,13 +108,6 @@ impl CinematicScene {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct SceneSummary {
-    pub id: u32,
-    pub name: String,
-    pub description: String,
-}
-
 pub fn all_scene_summaries() -> Vec<SceneSummary> {
     [
         CinematicScene::GrandOdyssey,
@@ -124,37 +119,19 @@ pub fn all_scene_summaries() -> Vec<SceneSummary> {
         CinematicScene::GalaxyPanorama,
     ]
     .into_iter()
-    .map(|s| SceneSummary {
-        id: s as u32,
-        name: s.label().to_string(),
-        description: s.description().to_string(),
+    .enumerate()
+    .map(|(order, s)| {
+        let shortcut_number = order + 1;
+        SceneSummary {
+            id: s as u32,
+            order: order as u32,
+            shortcut_code: format!("Digit{shortcut_number}"),
+            shortcut_label: shortcut_number.to_string(),
+            name: s.label().to_string(),
+            description: s.description().to_string(),
+        }
     })
     .collect()
-}
-
-/// Live telemetry snapshot returned to the TypeScript HUD each frame.
-#[derive(Clone, Debug, Serialize)]
-pub struct Telemetry {
-    pub system_index: usize,
-    pub system_name: String,
-    pub sector_name: String,
-    pub planet_index: usize,
-    pub planet_name: String,
-    pub planet_subtitle: String,
-    pub planet_archetype: String,
-    pub scale_regime: String,
-    pub altitude_display: String,
-    /// Human-readable world-space camera speed relative to the host star (not the focused body's orbital velocity).
-    pub speed_display: String,
-    pub mode: String,
-    pub cinematic_id: i32,
-    pub cinematic_caption: String,
-    pub time_scale: f64,
-    pub paused: bool,
-    pub active_patches: usize,
-    pub max_lod_depth: u8,
-    /// Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.
-    pub zoom_progress: f64,
 }
 
 /// Speed of light in vacuum in km/s (`299_792_458 m/s`, exact SI definition).
@@ -1217,7 +1194,7 @@ impl CameraController {
         universe: &GalaxyUniverse,
         active_patches: usize,
         max_lod_depth: u8,
-    ) -> Telemetry {
+    ) -> TelemetrySnapshot {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
         let p_pos = sys.body_position_au(self.planet_index, self.sim_time);
@@ -1228,28 +1205,23 @@ impl CameraController {
             self.cam_rel_planet,
         );
 
-        let (scale_regime, altitude_display) = match sample.regime {
+        let altitude_display = match sample.regime {
             ScaleRegime::GalacticSector => {
                 let ly = sample.galaxy_distance_ly;
-                let disp = if ly >= 1_000.0 {
+                if ly >= 1_000.0 {
                     format!("{:.1} kly", ly / 1_000.0)
                 } else {
                     format!("{:.0} ly", ly)
-                };
-                (sample.regime.label().to_string(), disp)
+                }
             }
-            ScaleRegime::StarSystem => (
-                sample.regime.label().to_string(),
-                format!("{:.2} AU", sample.dist_from_star_au),
-            ),
+            ScaleRegime::StarSystem => format!("{:.2} AU", sample.dist_from_star_au),
             ScaleRegime::PlanetaryOrbit => {
                 let km = sample.alt_radii * planet.radius_km;
-                let disp = if km >= 1_000.0 {
+                if km >= 1_000.0 {
                     format!("{:.0} km", km)
                 } else {
                     format!("{:.1} km", km)
-                };
-                (sample.regime.label().to_string(), disp)
+                }
             }
             ScaleRegime::AtmosphericSurface => {
                 // Compute actual height above local terrain
@@ -1258,12 +1230,11 @@ impl CameraController {
                 let ground_r = surface_radius_norm(planet, rot_d.transpose() * dir);
                 let agl_km =
                     ((self.cam_rel_planet.length() - ground_r).max(0.0)) * planet.radius_km;
-                let disp = if agl_km < 1.0 {
+                if agl_km < 1.0 {
                     format!("{:.0} m AGL", agl_km * 1_000.0)
                 } else {
                     format!("{:.1} km AGL", agl_km)
-                };
-                (sample.regime.label().to_string(), disp)
+                }
             }
         };
 
@@ -1274,24 +1245,26 @@ impl CameraController {
 
         let zoom_progress = scale::zoom_progress(sample.alt_radii);
 
-        let mode_str = match self.mode {
-            CameraMode::Manual => "manual",
-            CameraMode::Warp => "warp",
-            CameraMode::Cinematic => "cinematic",
+        let mode = match self.mode {
+            CameraMode::Manual => FlightMode::Manual,
+            CameraMode::Warp => FlightMode::Warp,
+            CameraMode::Cinematic => FlightMode::Cinematic,
         };
 
-        Telemetry {
+        TelemetrySnapshot {
             system_index: self.system_index,
             system_name: sys.name.clone(),
             sector_name: sys.sector.clone(),
             planet_index: self.planet_index,
             planet_name: planet.name.clone(),
             planet_subtitle: planet.subtitle.clone(),
-            planet_archetype: planet.archetype.label().to_string(),
-            scale_regime,
+            planet_archetype: planet.archetype,
+            planet_archetype_label: planet.archetype.label().to_string(),
+            scale_regime: sample.regime,
+            scale_regime_label: sample.regime.label().to_string(),
             altitude_display,
             speed_display,
-            mode: mode_str.to_string(),
+            mode,
             cinematic_id: if self.mode == CameraMode::Cinematic {
                 self.cinematic_scene as i32
             } else {
@@ -1402,16 +1375,19 @@ mod tests {
         ];
         for (idx, (scene, expected_scene)) in scenes.iter().zip(expected).enumerate() {
             assert_eq!(scene.id, idx as u32);
+            assert_eq!(scene.order, idx as u32);
+            assert_eq!(scene.shortcut_code, format!("Digit{}", idx + 1));
+            assert_eq!(scene.shortcut_label, (idx + 1).to_string());
             assert_eq!(scene.name, expected_scene.label());
             assert_eq!(scene.description, expected_scene.description());
             assert!(!scene.name.is_empty());
             assert!(!scene.description.is_empty());
-            assert_eq!(CinematicScene::from_id(idx as u32), expected_scene);
+            assert_eq!(CinematicScene::from_id(idx as u32), Some(expected_scene));
         }
         assert_eq!(
             CinematicScene::from_id(999),
-            CinematicScene::GalaxyPanorama,
-            "out-of-range scene ids should clamp to the panorama"
+            None,
+            "out-of-range scene ids must be rejected at the bridge boundary"
         );
 
         let mut names: Vec<&str> = scenes.iter().map(|s| s.name.as_str()).collect();
@@ -1903,15 +1879,17 @@ mod tests {
 
         let galactic = manual_camera(0, 1, 32_000.0);
         let t = galactic.telemetry(universe, 12, 3);
-        assert_eq!(t.scale_regime, "Galactic Sector");
+        assert_eq!(t.scale_regime, ScaleRegime::GalacticSector);
+        assert_eq!(t.scale_regime_label, "Galactic Sector");
         assert!(t.altitude_display.ends_with("kly") || t.altitude_display.ends_with("ly"));
         assert_eq!(t.system_index, 0);
         assert_eq!(t.system_name, "Helios Prime");
         assert_eq!(t.sector_name, "Orion Spur");
         assert_eq!(t.planet_index, 1);
         assert_eq!(t.planet_name, "Aurelia Prime");
-        assert_eq!(t.planet_archetype, "Terran Archipelago");
-        assert_eq!(t.mode, "manual");
+        assert_eq!(t.planet_archetype, PlanetArchetype::Terran);
+        assert_eq!(t.planet_archetype_label, "Terran Archipelago");
+        assert_eq!(t.mode, FlightMode::Manual);
         assert_eq!(t.cinematic_id, -1);
         assert!(
             t.cinematic_caption
@@ -1926,24 +1904,24 @@ mod tests {
 
         let system = manual_camera(0, 1, 25.0);
         let t = system.telemetry(universe, 0, 0);
-        assert_eq!(t.scale_regime, "Star System");
+        assert_eq!(t.scale_regime, ScaleRegime::StarSystem);
         assert!(t.altitude_display.ends_with(" AU"));
         assert!(t.altitude_display.parse::<f64>().is_err());
         assert_eq!(t.speed_display, "0.0 km/s");
 
         let orbit = manual_camera(0, 1, 1.0);
         let t = orbit.telemetry(universe, 0, 0);
-        assert_eq!(t.scale_regime, "Planetary Orbit");
+        assert_eq!(t.scale_regime, ScaleRegime::PlanetaryOrbit);
         assert_eq!(t.altitude_display, "6540 km");
 
         let low_orbit = manual_camera(0, 5, 0.2);
         let t = low_orbit.telemetry(universe, 0, 0);
-        assert_eq!(t.scale_regime, "Planetary Orbit");
+        assert_eq!(t.scale_regime, ScaleRegime::PlanetaryOrbit);
         assert_eq!(t.altitude_display, "536.0 km");
 
         let surface = manual_camera(0, 1, 0.05);
         let t = surface.telemetry(universe, 7, 2);
-        assert_eq!(t.scale_regime, "Atmospheric Surface");
+        assert_eq!(t.scale_regime, ScaleRegime::AtmosphericSurface);
         assert!(t.altitude_display.ends_with("km AGL"));
         assert_eq!(t.active_patches, 7);
         assert_eq!(t.max_lod_depth, 2);
@@ -1956,7 +1934,7 @@ mod tests {
         let mut meters = manual_camera(0, 1, 0.05);
         meters.cam_rel_planet = dir * (ground + 0.00005);
         let t = meters.telemetry(universe, 0, 0);
-        assert_eq!(t.scale_regime, "Atmospheric Surface");
+        assert_eq!(t.scale_regime, ScaleRegime::AtmosphericSurface);
         assert!(t.altitude_display.ends_with("m AGL"));
 
         // Speed unit thresholds.
@@ -1979,7 +1957,7 @@ mod tests {
         warp.planet_index = 1;
         warp.zoom_to_preset(3, universe);
         let t = warp.telemetry(universe, 0, 0);
-        assert_eq!(t.mode, "warp");
+        assert_eq!(t.mode, FlightMode::Warp);
         assert_eq!(t.cinematic_id, -1);
         assert_eq!(
             t.cinematic_caption,
@@ -1987,7 +1965,7 @@ mod tests {
         );
         let cinematic = CameraController::new();
         let t = cinematic.telemetry(universe, 0, 0);
-        assert_eq!(t.mode, "cinematic");
+        assert_eq!(t.mode, FlightMode::Cinematic);
         assert_eq!(t.cinematic_id, 0);
         assert_eq!(t.cinematic_caption, CinematicScene::GrandOdyssey.label());
 
@@ -2021,10 +1999,10 @@ mod tests {
     fn zoom_presets_reach_claimed_regimes() {
         let universe = test_universe();
         let cases = [
-            (0u32, "Atmospheric Surface"),
-            (1, "Planetary Orbit"),
-            (2, "Star System"),
-            (3, "Galactic Sector"),
+            (0u32, ScaleRegime::AtmosphericSurface),
+            (1, ScaleRegime::PlanetaryOrbit),
+            (2, ScaleRegime::StarSystem),
+            (3, ScaleRegime::GalacticSector),
         ];
         for (level, expected_regime) in cases {
             let mut c = manual_camera(0, 1, 10.0);
@@ -2061,7 +2039,7 @@ mod tests {
                     planet.name,
                     sample.galaxy_distance_ly
                 );
-                assert_eq!(t.scale_regime, "Galactic Sector");
+                assert_eq!(t.scale_regime, ScaleRegime::GalacticSector);
                 assert!(t.altitude_display.ends_with("kly"));
                 assert!((t.zoom_progress - 1.0).abs() < 1e-12);
             }
@@ -2085,7 +2063,8 @@ mod tests {
             );
             let t = c.telemetry(universe, 0, 0);
 
-            assert_eq!(t.scale_regime, render_sample.regime.label());
+            assert_eq!(t.scale_regime, render_sample.regime);
+            assert_eq!(t.scale_regime_label, render_sample.regime.label());
             assert!(
                 (t.zoom_progress - scale::zoom_progress(render_sample.alt_radii)).abs() < 1e-12
             );

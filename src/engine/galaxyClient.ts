@@ -1,6 +1,18 @@
 import initWasm, { GalaxyEngine } from "../wasm-pkg/galaxy_sim.js";
 import { normalizeError } from "../errors.ts";
-import type { SceneSummary, SystemSummary, TelemetrySnapshot, ZoomPreset } from "./types.ts";
+import {
+  decodeCinematicScenes,
+  decodeSystemsCatalog,
+  decodeTelemetry,
+  decodeZoomPresets,
+} from "./bridge.ts";
+import type {
+  SceneSummary,
+  SystemSummary,
+  TelemetrySnapshot,
+  ZoomPresetLevel,
+  ZoomPresetSummary,
+} from "./types.ts";
 import { hasKeyBit, KeyMaskState, type KeyMaskChange } from "./keyState.ts";
 import { hasShortcutModifier, shouldHandleGameKeydown } from "./keyboardScope.ts";
 import { PointerTracker } from "./pointerTracker.ts";
@@ -96,15 +108,19 @@ export class GalaxyClient {
   }
 
   public getSystemsCatalog(): readonly SystemSummary[] {
-    return this.requireEngine().get_systems_catalog() as readonly SystemSummary[];
+    return decodeSystemsCatalog(this.requireEngine().get_systems_catalog());
   }
 
   public getCinematicScenes(): readonly SceneSummary[] {
-    return this.requireEngine().get_cinematic_scenes() as readonly SceneSummary[];
+    return decodeCinematicScenes(this.requireEngine().get_cinematic_scenes());
+  }
+
+  public getZoomPresets(): readonly ZoomPresetSummary[] {
+    return decodeZoomPresets(this.requireEngine().get_zoom_presets());
   }
 
   public getTelemetry(): TelemetrySnapshot {
-    return this.requireEngine().get_telemetry() as TelemetrySnapshot;
+    return decodeTelemetry(this.requireEngine().get_telemetry());
   }
 
   public startCinematic(sceneId: number): void {
@@ -119,11 +135,11 @@ export class GalaxyClient {
     this.requireEngine().warp_to_body(systemIndex, planetIndex, destAltRadii);
   }
 
-  public warpToBodyPreset(systemIndex: number, planetIndex: number, level: ZoomPreset): void {
+  public warpToBodyPreset(systemIndex: number, planetIndex: number, level: ZoomPresetLevel): void {
     this.requireEngine().warp_to_body_preset(systemIndex, planetIndex, level);
   }
 
-  public zoomPreset(level: ZoomPreset): void {
+  public zoomPreset(level: ZoomPresetLevel): void {
     this.requireEngine().zoom_preset(level);
   }
 
@@ -189,7 +205,7 @@ export class GalaxyClient {
 
         if (now - this.lastTelemetryTime >= 110) {
           this.lastTelemetryTime = now;
-          this.onTelemetry(engine.get_telemetry() as TelemetrySnapshot);
+          this.onTelemetry(decodeTelemetry(engine.get_telemetry()));
         }
       } catch (err: unknown) {
         this.handleRuntimeError(err);

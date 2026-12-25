@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FlightDeckHud } from "../../src/ui/hud.ts";
-import { byId, createFakeHudClient, loadIndexHtmlBody, makeTelemetry } from "./domFixture.ts";
+import {
+  byId,
+  createFakeHudClient,
+  loadIndexHtmlBody,
+  makeTelemetry,
+  sampleSystems,
+} from "./domFixture.ts";
 
 function setup() {
   loadIndexHtmlBody();
@@ -70,8 +76,10 @@ describe("FlightDeckHud rendering", () => {
         system_index: 0,
         planet_index: 3,
         planet_name: "Hyperion",
-        planet_archetype: "Banded Gas Giant",
-        scale_regime: "Planetary Orbit",
+        planet_archetype: "gas_giant",
+        planet_archetype_label: "Banded Gas Giant",
+        scale_regime: "planetary_orbit",
+        scale_regime_label: "Planetary Orbit",
         altitude_display: "12,300 km",
         speed_display: "740.0 km/s",
         active_patches: 42,
@@ -110,6 +118,8 @@ describe("FlightDeckHud rendering", () => {
         system_index: 1,
         planet_index: 0,
         planet_name: "Vespera II",
+        planet_archetype: "bioluminescent",
+        planet_archetype_label: "Bioluminescent Ocean",
         active_patches: 0,
         zoom_progress: 1,
         mode: "manual",
@@ -319,5 +329,137 @@ describe("FlightDeckHud controls", () => {
       orbitButton?.click();
       hud.handleShortcut("KeyH");
     }).not.toThrow();
+  });
+});
+
+describe("FlightDeckHud metadata-driven views", () => {
+  it("renders atlas action labels and warp targets from engine metadata", () => {
+    loadIndexHtmlBody();
+    const baseSystem = sampleSystems[0];
+    const basePlanet = baseSystem?.planets[3];
+    if (!baseSystem || !basePlanet) throw new Error("fixture planet missing");
+    const systems = [
+      {
+        ...baseSystem,
+        name: "Metadata System",
+        planets: [
+          {
+            ...basePlanet,
+            name: "Custom World",
+            archetype: "terran" as const,
+            archetype_label: "Banded Gas Giant",
+            actions: [
+              {
+                id: "surface" as const,
+                label: "Dive Deep",
+                preset_level: 0 as const,
+                target_alt_radii: 0.012,
+                announcement: "Diving to Custom World",
+                is_primary: true,
+              },
+              {
+                id: "orbit" as const,
+                label: "Hold Orbit",
+                preset_level: 1 as const,
+                target_alt_radii: 2.1,
+                announcement: "Holding at Custom World",
+                is_primary: false,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const { client, calls } = createFakeHudClient({ systems });
+    const hud = new FlightDeckHud(client);
+    expect(hud).toBeInstanceOf(FlightDeckHud);
+
+    const row = document.querySelector<HTMLDivElement>(".planet-row");
+    const buttons = Array.from(row?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+    expect(buttons.map((button) => button.textContent)).toEqual(["Dive Deep", "Hold Orbit"]);
+    // Styling follows metadata rather than a "Banded Gas Giant" label branch.
+    expect(buttons[0]?.classList.contains("primary")).toBe(true);
+    expect(buttons[1]?.classList.contains("primary")).toBe(false);
+    expect(row?.querySelector(".planet-tag")?.textContent).toBe("Banded Gas Giant · Ringed");
+
+    buttons[0]?.click();
+    expect(calls.warpToBodyPreset).toEqual([[0, 3, 0]]);
+    expect(byId("a11y-status").textContent).toBe("Diving to Custom World");
+
+    buttons[1]?.click();
+    expect(calls.warpToBodyPreset).toEqual([
+      [0, 3, 0],
+      [0, 3, 1],
+    ]);
+    expect(byId("a11y-status").textContent).toBe("Holding at Custom World");
+  });
+
+  it("renders scenes, shortcut bindings, order, and zoom presets from metadata", () => {
+    loadIndexHtmlBody();
+    const scenes = [
+      {
+        id: 7,
+        order: 1,
+        shortcut_code: "KeyZ",
+        shortcut_label: "Z",
+        name: "Later Scene",
+        description: "Second in order",
+      },
+      {
+        id: 4,
+        order: 0,
+        shortcut_code: "KeyX",
+        shortcut_label: "X",
+        name: "First Scene",
+        description: "First in order",
+      },
+    ];
+    const zoomPresets = [
+      {
+        id: "system" as const,
+        level: 2 as const,
+        label: "System View",
+        title: "Custom system title",
+        announcement: "Jumping to system",
+      },
+      {
+        id: "galaxy" as const,
+        level: 3 as const,
+        label: "Galaxy View",
+        title: "Custom galaxy title",
+        announcement: "Jumping to galaxy",
+      },
+    ];
+    const { client, calls } = createFakeHudClient({ scenes, zoomPresets });
+    const hud = new FlightDeckHud(client);
+
+    const cards = Array.from(document.querySelectorAll<HTMLButtonElement>(".scene-card"));
+    expect(cards.map((card) => card.dataset["sceneId"])).toEqual(["4", "7"]);
+    expect(cards.map((card) => card.querySelector(".scene-key")?.textContent)).toEqual(["X", "Z"]);
+    expect(cards[0]?.getAttribute("aria-pressed")).toBe("false");
+
+    hud.handleShortcut("KeyZ");
+    expect(calls.startCinematic).toEqual([7]);
+    expect(byId("a11y-status").textContent).toBe("Started cinematic: Later Scene");
+    hud.handleShortcut("Digit1");
+    expect(calls.startCinematic).toEqual([7]);
+
+    const zoomButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-zoom]"));
+    expect(zoomButtons).toHaveLength(4);
+    expect(zoomButtons.map((button) => button.textContent)).toEqual([
+      "System View",
+      "Galaxy View",
+      "System View",
+      "Galaxy View",
+    ]);
+    expect(zoomButtons.map((button) => button.title)).toEqual([
+      "Custom system title",
+      "Custom galaxy title",
+      "Custom system title",
+      "Custom galaxy title",
+    ]);
+    zoomButtons[1]?.click();
+    expect(calls.zoomPreset).toEqual([3]);
+    expect(byId("a11y-status").textContent).toBe("Jumping to galaxy");
   });
 });

@@ -7,6 +7,7 @@ const fake = vi.hoisted(() => {
     canvas: HTMLCanvasElement;
     catalog: unknown;
     scenes: unknown;
+    zoomPresets: unknown;
     telemetry: unknown;
     telemetryCalls: number;
     tickDeltas: number[];
@@ -33,8 +34,10 @@ const fake = vi.hoisted(() => {
     planet_index: 1,
     planet_name: "Aurelia Prime",
     planet_subtitle: "Alpine Archipelagos & Sunlit Oceans",
-    planet_archetype: "Terran Archipelago",
-    scale_regime: "Galactic Sector",
+    planet_archetype: "terran",
+    planet_archetype_label: "Terran Archipelago",
+    scale_regime: "galactic_sector",
+    scale_regime_label: "Galactic Sector",
     altitude_display: "95.0 kly",
     speed_display: "1 c",
     mode: "cinematic",
@@ -56,6 +59,7 @@ const fake = vi.hoisted(() => {
     canvas: HTMLCanvasElement;
     catalog: unknown = [];
     scenes: unknown = [];
+    zoomPresets: unknown = [];
     telemetry: unknown = defaultTelemetry;
     telemetryCalls = 0;
     tickDeltas: number[] = [];
@@ -85,6 +89,10 @@ const fake = vi.hoisted(() => {
 
     get_cinematic_scenes(): unknown {
       return this.scenes;
+    }
+
+    get_zoom_presets(): unknown {
+      return this.zoomPresets;
     }
 
     get_telemetry(): unknown {
@@ -364,16 +372,49 @@ describe("GalaxyClient lifecycle and frame loop", () => {
 
   it("delegates strongly-typed operations to the WASM engine", async () => {
     const { client, engine } = await createClient();
-    const catalog = [{ index: 0, name: "Helios Prime" }];
-    const scenes = [{ id: 0, name: "Grand Galactic Odyssey" }];
-    const snapshot = { ...fake.defaultTelemetry, scale_regime: "Star System" };
+    const catalog = [
+      {
+        index: 0,
+        name: "Helios Prime",
+        sector: "Orion Spur",
+        spectral_class: "G2V Golden Main-Sequence",
+        star_color_hex: "#ffe8b8",
+        planets: [],
+      },
+    ];
+    const scenes = [
+      {
+        id: 0,
+        order: 0,
+        shortcut_code: "Digit1",
+        shortcut_label: "1",
+        name: "Grand Galactic Odyssey",
+        description: "Seamless plunge",
+      },
+    ];
+    const zoomPresets = [
+      {
+        id: "surface",
+        level: 0,
+        label: "Surface",
+        title: "Dive to planet surface",
+        announcement: "Zooming to Surface scale",
+      },
+    ];
+    const snapshot = {
+      ...fake.defaultTelemetry,
+      scale_regime: "star_system",
+      scale_regime_label: "Star System",
+    };
     engine.catalog = catalog;
     engine.scenes = scenes;
+    engine.zoomPresets = zoomPresets;
     engine.telemetry = snapshot;
 
-    expect(client.getSystemsCatalog()).toBe(catalog);
-    expect(client.getCinematicScenes()).toBe(scenes);
-    expect(client.getTelemetry()).toBe(snapshot);
+    expect(client.getSystemsCatalog()).toEqual(catalog);
+    expect(client.getCinematicScenes()).toEqual(scenes);
+    expect(client.getZoomPresets()).toEqual(zoomPresets);
+    expect(client.getTelemetry()).toEqual(snapshot);
 
     client.startCinematic(3);
     client.exitCinematic();
@@ -394,6 +435,57 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     expect(engine.pausedCalls).toEqual([true]);
     expect(engine.orbitsCalls).toEqual([false]);
     expect(engine.bloomCalls).toEqual([0.73]);
+  });
+
+  it("fails fast with BridgeContractError on malformed engine payloads", async () => {
+    const { client, engine } = await createClient();
+
+    engine.telemetry = { ...fake.defaultTelemetry, mode: "teleport" };
+    expect(() => client.getTelemetry()).toThrowError(/telemetry\.mode/);
+
+    engine.telemetry = { ...fake.defaultTelemetry, planet_archetype: "Banded Gas Giant" };
+    expect(() => client.getTelemetry()).toThrowError(/telemetry\.planet_archetype/);
+
+    engine.catalog = [
+      {
+        index: 0,
+        name: "Helios Prime",
+        sector: "Orion Spur",
+        spectral_class: "G2V",
+        star_color_hex: "#fff",
+        planets: [
+          {
+            index: 0,
+            name: "Aurelia Prime",
+            subtitle: "Oceans",
+            archetype: "terran",
+            archetype_label: "Terran Archipelago",
+            radius_km: 6540,
+            orbit_au: 1.08,
+            has_rings: false,
+            is_moon: false,
+            accent_hex: "#4dbcff",
+            actions: [
+              {
+                id: "surface",
+                label: "Surface",
+                preset_level: 7,
+                target_alt_radii: 0.012,
+                announcement: "Descending",
+                is_primary: true,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    expect(() => client.getSystemsCatalog()).toThrowError(/preset_level/);
+
+    engine.scenes = [{ id: 0, order: 0, name: "Missing shortcut" }];
+    expect(() => client.getCinematicScenes()).toThrowError(/shortcut_code/);
+
+    engine.zoomPresets = [{ id: "surface", level: 5, label: "Surface" }];
+    expect(() => client.getZoomPresets()).toThrowError(/level/);
   });
 
   it("updates canvas size and engine resolution from ResizeObserver callbacks", async () => {

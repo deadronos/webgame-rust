@@ -6,6 +6,8 @@
   "scripts": {
     "wasm:build": "wasm-pack build crates/galaxy-sim --target web --release --out-dir ../../src/wasm-pkg",
     "wasm:dev": "wasm-pack build crates/galaxy-sim --target web --dev --out-dir ../../src/wasm-pkg",
+    "contract:generate": "BLESS_BRIDGE_CONTRACT=1 cargo test -p galaxy-sim --test bridge_contract",
+    "contract:check": "cargo test -p galaxy-sim --test bridge_contract",
     "dev": "vite",
     "build": "npm run wasm:build && tsc --noEmit && vite build",
     "build:web": "tsc --noEmit && vite build",
@@ -15,7 +17,7 @@
     "lint:fix": "oxlint --fix src tests vite.config.ts vitest.config.ts playwright.config.ts",
     "format": "oxfmt src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
     "format:check": "oxfmt --check src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
-    "check": "npm run typecheck && npm run lint && npm run format:check",
+    "check": "npm run contract:check && npm run typecheck && npm run lint && npm run format:check",
     "test:rust": "cargo test --workspace",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
