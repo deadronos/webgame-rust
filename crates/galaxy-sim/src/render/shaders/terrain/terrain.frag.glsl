@@ -22,7 +22,7 @@ float terrainNoise3(vec3 x) {
 
 float fbmMicro(vec3 p) {
     int octaves = 1 + int(floor(clamp(uTerrainDetail, 0.0, 1.0) * 3.0 + 0.5));
-    return fbmCore(p, octaves, 2.13, vec3(4.2, -3.1, 2.7), uSeed * 0.00013);
+    return fbmCore4(p, octaves, 2.13, vec3(4.2, -3.1, 2.7), uSeed * 0.00013);
 }
 
 void main() {

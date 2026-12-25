@@ -15,7 +15,7 @@ out vec4 fragColor;
 // Per-material FBM parameters: 4 octaves at full detail, 2.07 lacunarity, fixed axis offset.
 float fbm3(vec3 p) {
     int octaves = 1 + int(floor(clamp(uSkyDetail, 0.0, 1.0) * 3.0 + 0.5));
-    return fbmCore(p, octaves, 2.07, vec3(13.1, 7.7, -5.3), 0.0);
+    return fbmCore4(p, octaves, 2.07, vec3(13.1, 7.7, -5.3), 0.0);
 }
 
 void main() {

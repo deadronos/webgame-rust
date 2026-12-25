@@ -95,27 +95,69 @@ impl Renderer {
             .and_then(|value| value.as_f64());
         let capabilities = RenderCapabilities::detect(max_texture_size, float_render_targets);
 
-        let prog_galaxy_star =
-            Program::compile(&gl, shaders::GALAXY_STAR_VS, shaders::GALAXY_STAR_FS)?;
-        let prog_galaxy_nebula =
-            Program::compile(&gl, shaders::GALAXY_NEBULA_VS, shaders::GALAXY_NEBULA_FS)?;
-        let prog_sky_dome = Program::compile(&gl, shaders::SKY_DOME_VS, shaders::SKY_DOME_FS)?;
-        let prog_sky_star = Program::compile(&gl, shaders::SKY_STAR_VS, shaders::SKY_STAR_FS)?;
-        let prog_star_surface =
-            Program::compile(&gl, shaders::STAR_SURFACE_VS, shaders::STAR_SURFACE_FS)?;
-        let prog_corona = Program::compile(&gl, shaders::CORONA_VS, shaders::CORONA_FS)?;
-        let prog_orbit_line =
-            Program::compile(&gl, shaders::ORBIT_LINE_VS, shaders::ORBIT_LINE_FS)?;
-        let prog_terrain = Program::compile(&gl, shaders::TERRAIN_VS, shaders::TERRAIN_FS)?;
-        let prog_distant_planet =
-            Program::compile(&gl, shaders::DISTANT_PLANET_VS, shaders::DISTANT_PLANET_FS)?;
-        let prog_cloud = Program::compile(&gl, shaders::CLOUD_VS, shaders::CLOUD_FS)?;
-        let prog_atmo_halo = Program::compile(&gl, shaders::ATMO_HALO_VS, shaders::ATMO_HALO_FS)?;
-        let prog_ring = Program::compile(&gl, shaders::RING_VS, shaders::RING_FS)?;
-        let prog_bloom_bright =
-            Program::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BRIGHT_FS)?;
-        let prog_bloom_blur = Program::compile(&gl, shaders::SKY_DOME_VS, shaders::BLOOM_BLUR_FS)?;
-        let prog_composite = Program::compile(&gl, shaders::SKY_DOME_VS, shaders::COMPOSITE_FS)?;
+        let prog_galaxy_star = Program::compile(
+            &gl,
+            "galaxy_star",
+            shaders::GALAXY_STAR_VS,
+            shaders::GALAXY_STAR_FS,
+        )?;
+        let prog_galaxy_nebula = Program::compile(
+            &gl,
+            "galaxy_nebula",
+            shaders::GALAXY_NEBULA_VS,
+            shaders::GALAXY_NEBULA_FS,
+        )?;
+        let prog_sky_dome =
+            Program::compile(&gl, "sky_dome", shaders::SKY_DOME_VS, shaders::SKY_DOME_FS)?;
+        let prog_sky_star =
+            Program::compile(&gl, "sky_star", shaders::SKY_STAR_VS, shaders::SKY_STAR_FS)?;
+        let prog_star_surface = Program::compile(
+            &gl,
+            "star_surface",
+            shaders::STAR_SURFACE_VS,
+            shaders::STAR_SURFACE_FS,
+        )?;
+        let prog_corona = Program::compile(&gl, "corona", shaders::CORONA_VS, shaders::CORONA_FS)?;
+        let prog_orbit_line = Program::compile(
+            &gl,
+            "orbit_line",
+            shaders::ORBIT_LINE_VS,
+            shaders::ORBIT_LINE_FS,
+        )?;
+        let prog_terrain =
+            Program::compile(&gl, "terrain", shaders::TERRAIN_VS, shaders::TERRAIN_FS)?;
+        let prog_distant_planet = Program::compile(
+            &gl,
+            "distant_planet",
+            shaders::DISTANT_PLANET_VS,
+            shaders::DISTANT_PLANET_FS,
+        )?;
+        let prog_cloud = Program::compile(&gl, "cloud", shaders::CLOUD_VS, shaders::CLOUD_FS)?;
+        let prog_atmo_halo = Program::compile(
+            &gl,
+            "atmo_halo",
+            shaders::ATMO_HALO_VS,
+            shaders::ATMO_HALO_FS,
+        )?;
+        let prog_ring = Program::compile(&gl, "ring", shaders::RING_VS, shaders::RING_FS)?;
+        let prog_bloom_bright = Program::compile(
+            &gl,
+            "bloom_bright",
+            shaders::SKY_DOME_VS,
+            shaders::BLOOM_BRIGHT_FS,
+        )?;
+        let prog_bloom_blur = Program::compile(
+            &gl,
+            "bloom_blur",
+            shaders::SKY_DOME_VS,
+            shaders::BLOOM_BLUR_FS,
+        )?;
+        let prog_composite = Program::compile(
+            &gl,
+            "composite",
+            shaders::SKY_DOME_VS,
+            shaders::COMPOSITE_FS,
+        )?;
 
         let galaxy_star_mesh = upload_stars(&gl, &universe.stars)?;
         let galaxy_nebula_mesh = upload_nebulae(&gl, &universe.nebulae)?;

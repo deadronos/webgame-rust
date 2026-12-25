@@ -305,17 +305,22 @@ mod tests {
                 1,
                 "{name} must define shared fbmCore exactly once"
             );
+            assert_eq!(
+                source.matches("float fbmCore4(").count(),
+                1,
+                "{name} must define shared fbmCore4 exactly once"
+            );
         }
 
-        for (name, source) in [
-            ("SKY_DOME_FS", SKY_DOME_FS),
-            ("STAR_SURFACE_FS", STAR_SURFACE_FS),
-            ("TERRAIN_FS", TERRAIN_FS),
-            ("DISTANT_PLANET_FS", DISTANT_PLANET_FS),
-            ("CLOUD_FS", CLOUD_FS),
+        for (name, source, helper) in [
+            ("SKY_DOME_FS", SKY_DOME_FS, "fbmCore4("),
+            ("STAR_SURFACE_FS", STAR_SURFACE_FS, "fbmCore("),
+            ("TERRAIN_FS", TERRAIN_FS, "fbmCore4("),
+            ("DISTANT_PLANET_FS", DISTANT_PLANET_FS, "fbmCore("),
+            ("CLOUD_FS", CLOUD_FS, "fbmCore("),
         ] {
             assert!(
-                source.contains("return fbmCore("),
+                source.contains(&format!("return {helper}")),
                 "{name} must delegate its FBM loop to the shared helper"
             );
         }
@@ -461,6 +466,40 @@ mod tests {
         assert!(COMPOSITE_FS.contains("acesFilm(hdr)"));
         assert_eq!(BLOOM_BRIGHT_FS.matches("0.2126").count(), 1);
         assert_eq!(COMPOSITE_FS.matches("const float a = 2.51").count(), 1);
+    }
+
+    #[test]
+    fn shader_loops_use_compile_time_bounds_for_windows_angle_d3d11() {
+        for (name, source) in VERTEX_SHADERS.iter().chain(FRAGMENT_SHADERS) {
+            assert!(
+                !source.contains("while ("),
+                "{name} must not use while loops in WebGL shaders"
+            );
+            for line in source.lines().filter(|line| line.contains("for (")) {
+                assert!(
+                    !line.contains("octaves;") && !line.contains("< octaves"),
+                    "{name} must not use dynamic FBM loop bounds (Windows ANGLE/fxc failure): {line}"
+                );
+                let header = line
+                    .split("for (")
+                    .nth(1)
+                    .and_then(|rest| rest.split(')').next())
+                    .unwrap_or("");
+                let parts: Vec<&str> = header.split(';').collect();
+                assert_eq!(parts.len(), 3, "{name} has malformed for-loop: {line}");
+                let condition: Vec<&str> = parts[1].split_whitespace().collect();
+                assert_eq!(
+                    condition.len(),
+                    3,
+                    "{name} for-loop condition must be `i < LITERAL`: {line}"
+                );
+                assert!(
+                    condition[2].parse::<u32>().is_ok(),
+                    "{name} for-loop bound must be a compile-time literal, got `{}`: {line}",
+                    condition[2]
+                );
+            }
+        }
     }
 
     #[test]

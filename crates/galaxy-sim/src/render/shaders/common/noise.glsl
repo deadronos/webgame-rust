@@ -55,11 +55,30 @@ float noise3(vec3 x) {
     return noise3Seed(x, 0.0);
 }
 
+// Fixed compile-time loop bounds are required for Windows Chrome: ANGLE translates
+// WebGL2 GLSL to HLSL and compiles it with D3D11 fxc, which can stall/fail linking
+// heavy fragment shaders that use uniform-dependent loop bounds. Quality tiers still
+// select their octave count via the uniform branch inside these fixed loops.
+float fbmCore4(vec3 p, int octaves, float lacunarity, vec3 offset, float seed) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        if (i < octaves) {
+            v += a * noise3Seed(p, seed);
+        }
+        p = p * lacunarity + offset;
+        a *= 0.5;
+    }
+    return v;
+}
+
 float fbmCore(vec3 p, int octaves, float lacunarity, vec3 offset, float seed) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < octaves; i++) {
-        v += a * noise3Seed(p, seed);
+    for (int i = 0; i < 5; i++) {
+        if (i < octaves) {
+            v += a * noise3Seed(p, seed);
+        }
         p = p * lacunarity + offset;
         a *= 0.5;
     }

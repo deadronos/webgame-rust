@@ -419,16 +419,21 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    pub(crate) fn compile(gl: &Gl, vs_src: &str, fs_src: &str) -> Result<Self, String> {
-        let vs = compile_shader(gl, Gl::VERTEX_SHADER, vs_src)?;
-        let fs = match compile_shader(gl, Gl::FRAGMENT_SHADER, fs_src) {
+    pub(crate) fn compile(
+        gl: &Gl,
+        label: &str,
+        vs_src: &str,
+        fs_src: &str,
+    ) -> Result<Self, String> {
+        let vs = compile_shader(gl, Gl::VERTEX_SHADER, label, "vertex", vs_src)?;
+        let fs = match compile_shader(gl, Gl::FRAGMENT_SHADER, label, "fragment", fs_src) {
             Ok(shader) => shader,
             Err(err) => {
                 gl.delete_shader(Some(&vs));
                 return Err(err);
             }
         };
-        let raw = match link_program(gl, &vs, &fs) {
+        let raw = match link_program(gl, label, &vs, &fs) {
             Ok(program) => program,
             Err(err) => {
                 gl.delete_shader(Some(&vs));
@@ -539,11 +544,13 @@ fn collect_uniform_locations(
 pub(crate) fn compile_shader(
     gl: &Gl,
     shader_type: u32,
+    program_label: &str,
+    stage: &str,
     source: &str,
 ) -> Result<WebGlShader, String> {
     let shader = gl
         .create_shader(shader_type)
-        .ok_or_else(|| "Unable to create shader".to_string())?;
+        .ok_or_else(|| format!("Unable to create {program_label} {stage} shader"))?;
     gl.shader_source(&shader, source);
     gl.compile_shader(&shader);
     if !gl
@@ -553,19 +560,23 @@ pub(crate) fn compile_shader(
     {
         let log = gl.get_shader_info_log(&shader).unwrap_or_default();
         gl.delete_shader(Some(&shader));
-        return Err(format!("Shader compile error: {log}"));
+        return Err(format!(
+            "Shader compile error ({program_label} {stage}, context_lost={}): {log}",
+            gl.is_context_lost()
+        ));
     }
     Ok(shader)
 }
 
 pub(crate) fn link_program(
     gl: &Gl,
+    program_label: &str,
     vs: &WebGlShader,
     fs: &WebGlShader,
 ) -> Result<WebGlProgram, String> {
     let program = gl
         .create_program()
-        .ok_or_else(|| "Unable to create WebGLProgram".to_string())?;
+        .ok_or_else(|| format!("Unable to create {program_label} WebGLProgram"))?;
     gl.attach_shader(&program, vs);
     gl.attach_shader(&program, fs);
     gl.link_program(&program);
@@ -577,7 +588,10 @@ pub(crate) fn link_program(
     if !linked {
         let log = gl.get_program_info_log(&program).unwrap_or_default();
         gl.delete_program(Some(&program));
-        return Err(format!("Shader link error: {log}"));
+        return Err(format!(
+            "Shader link error ({program_label}, context_lost={}): {log}",
+            gl.is_context_lost()
+        ));
     }
     Ok(program)
 }

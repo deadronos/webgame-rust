@@ -69,6 +69,11 @@ shaders.
   shaders keep thin wrappers that bind their authored octave count, lacunarity,
   step offset, and seed bias (for example `fbmMicro` in `terrain.frag.glsl`).
   Preserve those parameters unless the visual change is intentional.
+- Keep every GLSL loop bound a compile-time integer literal (`for (int i = 0; i < 4; i++)`).
+  Use a uniform-gated branch inside the loop if quality tiers need fewer iterations.
+  Windows Chrome runs WebGL2 through ANGLE → HLSL → D3D11 `fxc`, where dynamic loop
+  bounds in heavy fragment shaders can stall or fail shader linking and lose the GL context.
+  `render/shaders.rs` enforces this with the shader-loop regression test.
 - Shared color/tone-mapping helpers live in `common/color.glsl`.
 - Keep the clock contract in `render/shaders.rs` in mind: `uTime` is periodic in both
   world and ornament shaders, so any time-varying noise offset must remain
