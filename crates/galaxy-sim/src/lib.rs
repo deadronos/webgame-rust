@@ -18,6 +18,9 @@ use crate::sim::bridge::{
 use crate::sim::universe::GalaxyUniverse;
 
 #[cfg(test)]
+mod docs_hygiene;
+
+#[cfg(test)]
 pub(crate) fn test_universe() -> &'static GalaxyUniverse {
     static UNIVERSE: std::sync::OnceLock<GalaxyUniverse> = std::sync::OnceLock::new();
     UNIVERSE.get_or_init(|| GalaxyUniverse::generate(2026_1224))

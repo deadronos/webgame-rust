@@ -1,6 +1,6 @@
 // Re-export the generated Rust/WASM bridge contract instead of hand-mirroring DTOs.
 // Run `npm run contract:generate` after changing definitions in
-// `crates/galaxy-sim/src/bridge.rs`; `npm run contract:check` verifies drift.
+// `crates/galaxy-sim/src/sim/bridge.rs`; `npm run contract:check` verifies drift.
 export type {
   FlightMode,
   HelpEntry,

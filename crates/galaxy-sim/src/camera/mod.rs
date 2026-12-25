@@ -48,8 +48,10 @@ pub struct CameraController {
     pub planet_index: usize,
 
     /// Spherical orbit coordinates around the focused planet (in world-aligned space).
-    /// `alt_radii` = distance above sea level (`1.0`) in planet radii:
-    /// `0.003` = low surface flyover, `2.0` = orbital view, `200.0` = star system, `38000.0` = full galaxy!
+    /// `alt_radii` is the altitude above the reference surface (`1.0` = reference radius)
+    /// in planet radii. All values share the authoritative scale range in `sim::scale`
+    /// (`0.0035..50,000` radii; presets `0.012` surface / `0.85` gas giant, `2.1` orbit,
+    /// `95` system, `29,000` galaxy).
     pub alt_radii: f64,
     pub target_alt_radii: f64,
     pub yaw: f64,
