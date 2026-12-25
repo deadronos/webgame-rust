@@ -441,6 +441,7 @@ impl CameraController {
             height,
             sim_time: self.sim_time,
             visual_time: self.visual_time,
+            real_time: self.real_time,
             system_index: self.system_index,
             planet_index: self.planet_index,
             cam_rel_planet_radii: self.cam_rel_planet,

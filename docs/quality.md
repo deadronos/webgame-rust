@@ -101,9 +101,10 @@ render their pressed state and readouts only from metadata/telemetry.
 
 ## GPU lifecycle
 
-- Changing tier drops the focused-planet `PlanetQuadtree` (freeing its shared index buffer and
-  per-patch meshes via existing RAII/destroy paths) so the next frame rebuilds with the tier's
-  patch grid, max depth, and build budget.
+- Changing tier drops the active and retained `PlanetQuadtree` instances (freeing their shared
+  index buffers and per-patch meshes via existing RAII/destroy paths) so the next frame rebuilds
+  with the tier's patch grid, max depth, and build budget while keeping the near/far LOD handoff
+  and focus-retention hysteresis intact.
 - Changing effective render scale/bloom size makes `ensure_targets` drop and recreate the scene
   FBO/depth renderbuffer and Bloom A/B FBOs; dropping `PostProcessTargets` destroys all textures,
   renderbuffers, and framebuffers. No per-frame GPU allocations or leaks are introduced.

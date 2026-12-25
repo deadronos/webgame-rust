@@ -9,6 +9,9 @@ pub struct RenderFrame {
     pub sim_time: f64,
     /// Visual/ornament clock (wrapped wall time): decorative starfield/galaxy twinkle only.
     pub visual_time: f64,
+    /// Monotonic wall clock in seconds (never paused/scaled/wrapped): LOD handoff and patch
+    /// crossfade timing. Not used for world animation.
+    pub real_time: f64,
     pub system_index: usize,
     pub planet_index: usize,
     /// Camera position in planet-local normalized radii (`1.0` = focused planet radius), in world (unrotated) axes.

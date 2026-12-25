@@ -18,13 +18,15 @@ use self::meshes::{
 use self::resources::{PostProcessTargets, RingMeshCache};
 use self::terrain::PlanetQuadtree;
 use crate::sim::frame::RenderFrame;
+use crate::sim::lod::{BodyKey, FOCUS_RETENTION_SECONDS, LodFrame, LodTracker};
 use crate::sim::math::smoothstep;
 use crate::sim::quality::{
-    QualitySettings, QualityTier, RenderCapabilities, RenderQualityStatus, scaled_draw_count,
+    QualityProfile, QualitySettings, QualityTier, RenderCapabilities, RenderQualityStatus,
+    scaled_draw_count,
 };
 use crate::sim::scale::{self, ScaleSample};
 use crate::sim::transform::planet_rotation_pair;
-use crate::sim::universe::{GalaxyUniverse, PlanetArchetype, PlanetDef, StarSystem};
+use crate::sim::universe::{GalaxyUniverse, PlanetDef, StarSystem};
 
 mod gl;
 mod meshes;
@@ -65,6 +67,10 @@ pub struct Renderer {
 
     targets: Option<PostProcessTargets>,
     quadtree: Option<PlanetQuadtree>,
+    /// Previous focus bodies kept alive briefly so focus bobbing does not rebuild patch GPU data.
+    retired_quadtrees: Vec<(PlanetQuadtree, f64)>,
+    lod_tracker: LodTracker,
+    last_real_time: Option<f64>,
     body_positions_scratch: Vec<DVec3>,
     planet_order_scratch: Vec<(usize, f64)>,
     destroyed: bool,
@@ -148,6 +154,9 @@ impl Renderer {
             empty_vao,
             targets: None,
             quadtree: None,
+            retired_quadtrees: Vec::new(),
+            lod_tracker: LodTracker::new(),
+            last_real_time: None,
             body_positions_scratch: Vec::new(),
             planet_order_scratch: Vec::new(),
             destroyed: false,
@@ -189,16 +198,24 @@ impl Renderer {
         if let Some(mut quadtree) = self.quadtree.take() {
             quadtree.destroy();
         }
+        for (mut quadtree, _) in self.retired_quadtrees.drain(..) {
+            quadtree.destroy();
+        }
         self.empty_vao.destroy();
     }
 
-    /// Select a quality tier. Tier-dependent GPU caches (the focused-planet quadtree) are
-    /// destroyed via RAII so the next frame rebuilds them with the new resolution/budgets.
+    /// Select a quality tier. Tier-dependent GPU caches (the focused and retained quadtrees) are
+    /// destroyed so the next frame rebuilds them with the new patch grid resolution and budgets.
     pub fn set_quality_tier(&mut self, tier: QualityTier) {
-        if self.quality.set_tier(tier)
-            && let Some(mut quadtree) = self.quadtree.take()
-        {
-            quadtree.destroy();
+        if self.quality.set_tier(tier) {
+            if let Some(mut quadtree) = self.quadtree.take() {
+                quadtree.destroy();
+            }
+            for (mut quadtree, _) in self.retired_quadtrees.drain(..) {
+                quadtree.destroy();
+            }
+            self.active_patches = 0;
+            self.max_lod_depth = 0;
         }
     }
 
@@ -319,6 +336,14 @@ impl Renderer {
                 .scene_size(frame.width, frame.height, effective.render_scale);
         self.ensure_targets(render_w, render_h, effective.bloom_scale)?;
 
+        let dt = match self.last_real_time {
+            Some(previous) if frame.real_time >= previous && frame.real_time - previous < 1.0 => {
+                frame.real_time - previous
+            }
+            _ => 0.0,
+        };
+        self.last_real_time = Some(frame.real_time);
+
         let system = &universe.systems[frame.system_index];
         let focused_planet = &system.planets[frame.planet_index];
         scale::visual_body_positions_au_into(system, frame.sim_time, body_positions);
@@ -348,9 +373,21 @@ impl Renderer {
         // - System/galaxy handoff: shared crossfade weights from the scale model.
         let galaxy_alpha = scale_sample.galaxy_alpha as f32;
         let system_alpha = scale_sample.system_alpha as f32;
-        // - Focused planet uses the ultra-LOD f64 Quadtree when within 18 planet radii (except Gas Giants)
-        let use_quadtree =
-            focused_planet.archetype != PlanetArchetype::GasGiant && dist_radii <= 20.0;
+
+        // - Near/far planet LOD handoff: continuous distance blend plus focus-change fade and
+        //   quadtree residency hysteresis (see `sim::lod`). Gas giants stay on the distant path.
+        let lod = self.lod_tracker.update(
+            BodyKey {
+                system_index: frame.system_index,
+                planet_index: frame.planet_index,
+            },
+            dist_radii,
+            focused_planet.archetype,
+            dt,
+        );
+        let near_alpha = lod.near_alpha as f32;
+        let near_active = near_alpha > 0.0005;
+        self.prepare_quadtree(frame, focused_planet, &lod, dt, &effective)?;
 
         // Sun direction from focused planet
         let sun_dir_from_planet = (-focused_planet_pos_au).normalize_or_zero();
@@ -606,8 +643,9 @@ impl Renderer {
             planet_order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
             for &(idx, _) in planet_order.iter() {
-                // Skip focused solid planet if Pass 3 will draw its ultra-LOD quadtree
-                if use_quadtree && idx == frame.planet_index {
+                // Once Pass 3 owns the focused planet (including the far-sphere base during the
+                // handoff band), skip it here so it is never drawn twice.
+                if near_active && idx == frame.planet_index {
                     continue;
                 }
                 let p = &system.planets[idx];
@@ -653,51 +691,19 @@ impl Renderer {
         }
 
         // =========================================================================
-        // PASS 3: FOCUSED PLANET ULTRA-LOD f64 QUADTREE + CLOUDS + RINGS + ATMO HALO
+        // PASS 3: FOCUSED PLANET LOD HANDOFF + QUADTREE + CLOUDS + RINGS + ATMO HALO
         // =========================================================================
-        if use_quadtree {
-            // Ensure quadtree matches current focused planet and quality patch resolution
-            let need_rebuild = match &self.quadtree {
-                Some(qt) => {
-                    qt.system_index != frame.system_index
-                        || qt.planet_index != frame.planet_index
-                        || qt.grid_res() != effective.patch_grid_res
-                }
-                None => true,
-            };
-            if need_rebuild {
-                if let Some(mut old) = self.quadtree.take() {
-                    old.destroy();
-                }
-                self.quadtree = Some(PlanetQuadtree::new(
-                    &self.gl,
-                    frame.system_index,
-                    frame.planet_index,
-                    focused_planet,
-                    effective.patch_grid_res,
-                )?);
-            }
-
+        if near_active {
             let (rot_d, rot_f) = planet_rotation_pair(focused_planet, frame.sim_time);
             // Camera position in planet-local (unrotated body-fixed) normalized coordinates
             let cam_body_local = rot_d.transpose() * frame.cam_rel_planet_radii;
-
-            // Update quadtree within the tier's bounded patch-build budget and max depth.
-            if let Some(qt) = &mut self.quadtree {
-                qt.update(
-                    &self.gl,
-                    focused_planet,
-                    cam_body_local,
-                    effective.max_patch_builds,
-                    effective.max_quadtree_depth,
-                )?;
-            }
 
             // Ultra-tight depth buffer tuned to current altitude (zero z-fighting at 10m or 100,000km!)
             let near_p = (alt_radii * 0.08).clamp(0.00004, 0.08) as f32;
             let far_p = (dist_radii + 8.5) as f32;
             let proj_p = Mat4::perspective_rh(fov, aspect, near_p, far_p);
             let vp_p = proj_p * view_rot;
+            let planet_offset_f = (-frame.cam_rel_planet_radii).as_vec3();
 
             self.gl.clear(Gl::DEPTH_BUFFER_BIT);
             self.state.set_depth_test(true);
@@ -707,7 +713,37 @@ impl Renderer {
             self.state.set_cull_mode(Gl::BACK);
             self.state.set_blend(false);
 
-            // 3A: Draw all visible Quadtree terrain patches
+            // 3A: Distant-sphere base while the near terrain fades in. The far sphere is opaque
+            // and the quadtree is then blended over it with `near_alpha`; clearing the base
+            // sphere depth lets terrain below the smooth proxy show through while preserving the
+            // proxy color underneath for an exact crossfade.
+            if near_alpha < 0.999 {
+                self.draw_planet_sphere(
+                    focused_planet,
+                    &vp_p,
+                    &rot_f,
+                    planet_offset_f,
+                    1.0,
+                    sun_dir_from_planet.as_vec3(),
+                    system.star_color,
+                    frame.sim_time,
+                );
+                self.gl.clear(Gl::DEPTH_BUFFER_BIT);
+            }
+
+            // 3B: Draw all visible Quadtree terrain patches (crossfading with near_alpha)
+            self.state.set_depth_test(true);
+            self.state.set_depth_mask(true);
+            self.state.set_depth_func(Gl::LEQUAL);
+            self.state.set_cull_face(true);
+            self.state.set_cull_mode(Gl::BACK);
+            let blend_terrain = near_alpha < 0.999;
+            self.state.set_blend(blend_terrain);
+            if blend_terrain {
+                self.state
+                    .set_blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+            }
+
             self.prog_terrain.bind(&mut self.state);
             self.prog_terrain.set_mat4(&self.gl, "uViewProj", &vp_p);
             self.prog_terrain.set_mat3(&self.gl, "uPlanetRot", &rot_f);
@@ -801,32 +837,64 @@ impl Renderer {
                 "uTerrainBump",
                 if effective.terrain_bump { 1.0 } else { 0.0 },
             );
+            self.prog_terrain.set_f32(&self.gl, "uAlpha", near_alpha);
 
+            let gl = &self.gl;
+            let prog_terrain = &self.prog_terrain;
+            let state = &mut self.state;
             if let Some(qt) = &mut self.quadtree {
                 let idx_count = qt.index_count();
-                let prog_terrain = &self.prog_terrain;
-                let gl = &self.gl;
-                qt.for_each_visible(cam_body_local, |patch_mesh, center_local| {
+                qt.for_each_visible(cam_body_local, |patch_mesh, center_local, visual| {
                     // EXACT f64 subtraction before converting to f32 -> ZERO jitter at 10m altitude!
                     let patch_world = rot_d * center_local;
                     let offset_cam = (patch_world - frame.cam_rel_planet_radii).as_vec3();
+                    let final_alpha = near_alpha * visual.alpha;
+                    if visual.overlay {
+                        // Fading parent patch blends over its children without depth writes.
+                        state.set_depth_test(false);
+                        state.set_depth_mask(false);
+                        state.set_blend(true);
+                        state.set_blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+                    } else if final_alpha >= 0.999 {
+                        state.set_depth_test(true);
+                        state.set_depth_mask(true);
+                        state.set_blend(false);
+                    } else {
+                        state.set_depth_test(true);
+                        state.set_depth_mask(true);
+                        state.set_blend(true);
+                        state.set_blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
+                    }
+                    prog_terrain.set_f32(gl, "uAlpha", final_alpha);
                     prog_terrain.set_vec3(gl, "uPatchOffsetCam", offset_cam);
                     patch_mesh.draw_elements_u16_count(Gl::TRIANGLES, idx_count);
                 });
                 self.active_patches = qt.active_patch_count;
                 self.max_lod_depth = qt.max_active_depth;
+            } else {
+                self.active_patches = 0;
+                self.max_lod_depth = 0;
             }
 
-            let planet_offset_f = (-frame.cam_rel_planet_radii).as_vec3();
+            // Restore the opaque terrain baseline for cloud/ring/halo passes.
+            self.state.set_depth_test(true);
+            self.state.set_depth_mask(true);
+            self.state.set_depth_func(Gl::LEQUAL);
+            self.state.set_cull_face(true);
+            self.state.set_cull_mode(Gl::BACK);
+            self.state.set_blend(false);
+
             let pass_state = self.state.snapshot();
 
-            // 3B: Animated Orbital Cloud Layer (sits high above mountain peaks and parts smoothly as you descend beneath the cloud deck!)
+            // 3C: Animated Orbital Cloud Layer (present on both near and far paths; parts
+            // smoothly as you descend beneath the cloud deck!)
             if focused_planet.has_clouds {
                 self.draw_cloud_layer(
                     focused_planet,
                     &vp_p,
                     &rot_f,
                     planet_offset_f,
+                    1.0,
                     alt_radii,
                     frame.sim_time,
                     sun_dir_from_planet.as_vec3(),
@@ -834,7 +902,7 @@ impl Renderer {
                 );
             }
 
-            // 3C: Planetary Rings (visible both from orbit AND arching overhead from the planet's surface!)
+            // 3D: Planetary Rings (visible both from orbit AND arching overhead from the planet's surface!)
             if focused_planet.has_rings {
                 self.draw_planetary_rings(
                     focused_planet,
@@ -848,7 +916,7 @@ impl Renderer {
                 )?;
             }
 
-            // 3D: Outer Atmospheric Limb Halo (rendered when outside the atmosphere shell)
+            // 3E: Outer Atmospheric Limb Halo (rendered when outside the atmosphere shell)
             let halo_fade = smoothstep(
                 focused_planet.atmo_height_ratio as f64 * 0.7,
                 focused_planet.atmo_height_ratio as f64 * 2.5,
@@ -883,21 +951,128 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw_distant_planet(
+    /// Reconcile quadtree GPU resources with the LOD tracker: preload ahead of the blend band,
+    /// keep resources through the eviction hysteresis gap, retain previous focus bodies for a
+    /// short reversal window, and advance terrain patch crossfades with wall-clock `dt`.
+    fn prepare_quadtree(
         &mut self,
-        system: &StarSystem,
-        p: &PlanetDef,
-        pos_au: DVec3,
-        cam_pos_au: DVec3,
-        vp_sys: &Mat4,
         frame: &RenderFrame,
+        focused_planet: &PlanetDef,
+        lod: &LodFrame,
+        dt: f64,
+        quality: &QualityProfile,
     ) -> Result<(), String> {
-        let offset = (pos_au - cam_pos_au).as_vec3();
-        let radius = scale::planet_visual_radius_au(p.radius_km) as f32;
-        let sun_dir_d = (-pos_au).normalize_or_zero();
-        let sun_dir = sun_dir_d.as_vec3();
-        let (rot_d, rot_f) = planet_rotation_pair(p, frame.sim_time);
+        let key = lod.key;
+        let patch_grid_res = quality.patch_grid_res;
+        if dt > 0.0 {
+            for (_, remaining) in &mut self.retired_quadtrees {
+                *remaining = (*remaining - dt).max(0.0);
+            }
+        }
+        self.retired_quadtrees.retain_mut(|(qt, remaining)| {
+            if *remaining <= 0.0 || qt.grid_res() != patch_grid_res {
+                qt.destroy();
+                false
+            } else {
+                true
+            }
+        });
 
+        let current_matches = self.quadtree.as_ref().is_some_and(|qt| {
+            qt.system_index == key.system_index
+                && qt.planet_index == key.planet_index
+                && qt.grid_res() == patch_grid_res
+        });
+
+        if lod.quadtree_resident {
+            if !current_matches {
+                let retired_pos = self.retired_quadtrees.iter().position(|(qt, _)| {
+                    qt.system_index == key.system_index && qt.planet_index == key.planet_index
+                });
+                if let Some(pos) = retired_pos {
+                    let (reused, _) = self.retired_quadtrees.remove(pos);
+                    if let Some(old) = self.quadtree.take() {
+                        if old.grid_res() == patch_grid_res {
+                            self.retired_quadtrees.push((old, FOCUS_RETENTION_SECONDS));
+                        } else {
+                            drop(old);
+                        }
+                    }
+                    self.quadtree = Some(reused);
+                } else {
+                    if let Some(old) = self.quadtree.take() {
+                        if old.grid_res() == patch_grid_res {
+                            self.retired_quadtrees.push((old, FOCUS_RETENTION_SECONDS));
+                        } else {
+                            drop(old);
+                        }
+                    }
+                    let gl = self.gl.clone();
+                    self.quadtree = Some(PlanetQuadtree::new(
+                        &gl,
+                        key.system_index,
+                        key.planet_index,
+                        focused_planet,
+                        patch_grid_res,
+                    )?);
+                }
+            }
+        } else if let Some(old) = self.quadtree.take() {
+            let old_key = BodyKey {
+                system_index: old.system_index,
+                planet_index: old.planet_index,
+            };
+            if lod.previous_focus == Some(old_key)
+                && lod.previous_retention > 0.0
+                && old.grid_res() == patch_grid_res
+            {
+                self.retired_quadtrees.push((old, lod.previous_retention));
+            } else {
+                // Outside the retention window / eviction hysteresis: drop frees every GPU mesh.
+                drop(old);
+            }
+        }
+
+        while self.retired_quadtrees.len() > 2 {
+            let (mut oldest, _) = self.retired_quadtrees.remove(0);
+            oldest.destroy();
+        }
+
+        let near_active = lod.near_alpha > 0.0005;
+        if let Some(qt) = &mut self.quadtree
+            && qt.system_index == frame.system_index
+            && qt.planet_index == frame.planet_index
+            && (lod.quadtree_resident || near_active)
+        {
+            let (rot_d, _) = planet_rotation_pair(focused_planet, frame.sim_time);
+            let cam_body_local = rot_d.transpose() * frame.cam_rel_planet_radii;
+            let gl = self.gl.clone();
+            qt.update(
+                &gl,
+                focused_planet,
+                cam_body_local,
+                dt,
+                quality.max_patch_builds,
+                quality.max_quadtree_depth,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Draw the procedural distant-planet sphere with the supplied projection and pose.
+    /// Shared by non-focused bodies and the focused far-sphere base during LOD handoff.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_planet_sphere(
+        &mut self,
+        p: &PlanetDef,
+        view_proj: &Mat4,
+        rot_f: &Mat3,
+        offset: Vec3,
+        radius: f32,
+        sun_dir: Vec3,
+        star_color: [f32; 3],
+        sim_time: f64,
+    ) {
         self.state.set_cull_face(true);
         self.state.set_cull_mode(Gl::BACK);
         self.state.set_blend(false);
@@ -905,20 +1080,17 @@ impl Renderer {
 
         self.prog_distant_planet.bind(&mut self.state);
         self.prog_distant_planet
-            .set_mat4(&self.gl, "uViewProj", vp_sys);
+            .set_mat4(&self.gl, "uViewProj", view_proj);
         self.prog_distant_planet
-            .set_mat3(&self.gl, "uPlanetRot", &rot_f);
+            .set_mat3(&self.gl, "uPlanetRot", rot_f);
         self.prog_distant_planet
             .set_vec3(&self.gl, "uOffset", offset);
         self.prog_distant_planet
             .set_f32(&self.gl, "uRadius", radius);
         self.prog_distant_planet
             .set_vec3(&self.gl, "uSunDir", sun_dir);
-        self.prog_distant_planet.set_vec3(
-            &self.gl,
-            "uSunColor",
-            Vec3::from_array(system.star_color),
-        );
+        self.prog_distant_planet
+            .set_vec3(&self.gl, "uSunColor", Vec3::from_array(star_color));
         self.prog_distant_planet.set_vec3(
             &self.gl,
             "uAccentColor",
@@ -944,13 +1116,54 @@ impl Renderer {
             .set_i32(&self.gl, "uArchetype", p.archetype.code() as i32);
         // World clock: gas-giant band drift freezes on pause/scales.
         self.prog_distant_planet
-            .set_f32(&self.gl, "uTime", frame.sim_time as f32);
+            .set_f32(&self.gl, "uTime", sim_time as f32);
         self.prog_distant_planet
             .set_f32(&self.gl, "uSeed", (p.seed % 10000) as f32);
 
         self.draw_unit_sphere();
+    }
+
+    fn draw_distant_planet(
+        &mut self,
+        system: &StarSystem,
+        p: &PlanetDef,
+        pos_au: DVec3,
+        cam_pos_au: DVec3,
+        vp_sys: &Mat4,
+        frame: &RenderFrame,
+    ) -> Result<(), String> {
+        let offset = (pos_au - cam_pos_au).as_vec3();
+        let radius = scale::planet_visual_radius_au(p.radius_km) as f32;
+        let sun_dir_d = (-pos_au).normalize_or_zero();
+        let sun_dir = sun_dir_d.as_vec3();
+        let (rot_d, rot_f) = planet_rotation_pair(p, frame.sim_time);
+
+        self.draw_planet_sphere(
+            p,
+            vp_sys,
+            &rot_f,
+            offset,
+            radius,
+            sun_dir,
+            system.star_color,
+            frame.sim_time,
+        );
 
         let solid_state = self.state.snapshot();
+        if p.has_clouds {
+            let local_alt = ((offset.length() / radius.max(1e-9)) as f64 - 1.0).max(0.0);
+            self.draw_cloud_layer(
+                p,
+                vp_sys,
+                &rot_f,
+                offset,
+                radius,
+                local_alt,
+                frame.sim_time,
+                sun_dir,
+                system.star_color,
+            );
+        }
         if p.has_rings {
             self.draw_planetary_rings(
                 p,
@@ -977,7 +1190,8 @@ impl Renderer {
         self.unit_sphere.draw_elements_u16(Gl::TRIANGLES);
     }
 
-    /// Shared animated cloud-deck pass used by the focused ultra-LOD planet path.
+    /// Shared animated cloud-deck pass used by both the focused near/far handoff path and
+    /// non-focused distant planets so clouds never disappear at a LOD or focus boundary.
     #[allow(clippy::too_many_arguments)]
     fn draw_cloud_layer(
         &mut self,
@@ -985,6 +1199,7 @@ impl Renderer {
         view_proj: &Mat4,
         rot_f: &Mat3,
         offset: Vec3,
+        base_radius: f32,
         alt_radii: f64,
         sim_time: f64,
         sun_dir: Vec3,
@@ -998,7 +1213,7 @@ impl Renderer {
         if cloud_fade <= 0.015 {
             return false;
         }
-        let cloud_r = 1.0 + (planet.max_terrain_relief * 2.25) as f32;
+        let cloud_r = base_radius * (1.0 + (planet.max_terrain_relief * 2.25) as f32);
 
         self.state.set_blend(true);
         self.state
@@ -1037,7 +1252,7 @@ impl Renderer {
         true
     }
 
-    /// Shared planetary ring pass used by both near (quadtree) and distant planet paths.
+    /// Shared planetary ring pass used by both near/far handoff and distant planet paths.
     #[allow(clippy::too_many_arguments)]
     fn draw_planetary_rings(
         &mut self,

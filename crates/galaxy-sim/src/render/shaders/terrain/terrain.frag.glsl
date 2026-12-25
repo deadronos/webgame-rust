@@ -26,6 +26,7 @@ uniform float uRingOuter;
 uniform float uSeed;
 uniform float uTerrainDetail; // 0..1 quality detail -> 1..4 FBM octaves (1 = authored look)
 uniform float uTerrainBump;   // >0.5 evaluates finite-difference micro-normal relief
+uniform float uAlpha;          // near/far LOD crossfade opacity (1.0 when fully near)
 
 out vec4 fragColor;
 
@@ -256,5 +257,5 @@ void main() {
         color += limbCol * limb * (0.08 + 0.92 * dayMask) * uAtmoDensity * (1.0 - uAtmoBlend * 0.75) * 0.72;
     }
 
-    fragColor = vec4(color, 1.0);
+    fragColor = vec4(color, uAlpha);
 }

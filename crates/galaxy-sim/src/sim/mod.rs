@@ -13,6 +13,7 @@
 
 pub mod bridge;
 pub mod frame;
+pub mod lod;
 pub mod math;
 pub mod quality;
 pub mod scale;
