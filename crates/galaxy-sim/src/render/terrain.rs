@@ -8,6 +8,7 @@ use glam::DVec3;
 use web_sys::WebGl2RenderingContext as Gl;
 
 use super::gl::{self, Buffer, Mesh};
+use crate::sim::lod::advance_patch_blend;
 use crate::sim::quality::MAX_PATCH_BUILD_BUDGET;
 use crate::sim::terrain::{
     MAX_QUADTREE_DEPTH, MIN_PATCH_GRID_RES, PATCH_GRID_RES, QuadAction, build_patch_vertices,
@@ -20,6 +21,22 @@ use crate::sim::universe::PlanetDef;
 pub(crate) struct PatchGpu {
     pub(crate) mesh: Mesh,
     pub(crate) center_local: DVec3,
+}
+
+/// Per-patch opacity/overlay flags emitted to the renderer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PatchVisual {
+    /// Patch opacity in `[0, 1]`; parent overlays during refinement crossfades use `< 1`.
+    pub(crate) alpha: f32,
+    /// A fading parent patch is blended over its children without writing/testing depth.
+    pub(crate) overlay: bool,
+}
+
+impl PatchVisual {
+    pub(crate) const OPAQUE: Self = Self {
+        alpha: 1.0,
+        overlay: false,
+    };
 }
 
 /// A node in one of the 6 cube-sphere quadtrees.
@@ -36,6 +53,8 @@ struct QuadNode {
     center_pos: DVec3,
     gpu: Option<PatchGpu>,
     children: Option<Box<[QuadNode; 4]>>,
+    /// Crossfade state between this parent patch (`0.0`) and its ready children (`1.0`).
+    child_blend: f32,
 }
 
 impl QuadNode {
@@ -54,6 +73,7 @@ impl QuadNode {
             center_pos: center_dir * r,
             gpu: None,
             children: None,
+            child_blend: 0.0,
         }
     }
 
@@ -164,13 +184,15 @@ impl PlanetQuadtree {
     }
 
     /// Update subdivision based on camera position in planet-local normalized space (`1.0 = planet radius`).
-    /// Builds at most `max_builds` new patches per frame and never subdivides past `max_depth`
-    /// (nodes deeper than `max_depth` merge and free their child GPU meshes).
+    /// Builds at most `max_builds` new patches per frame (clamped by the quality build budget),
+    /// never subdivides past `max_depth` (deeper subtrees merge and free child GPU meshes), and
+    /// advances split/merge crossfades using the wall-clock frame delta `dt_seconds`.
     pub fn update(
         &mut self,
         gl: &Gl,
         planet: &PlanetDef,
         cam_local: DVec3,
+        dt_seconds: f64,
         max_builds: usize,
         max_depth: u8,
     ) -> Result<(), String> {
@@ -192,6 +214,7 @@ impl PlanetQuadtree {
                 horizon_cos,
                 self.grid_res,
                 max_depth,
+                dt_seconds,
                 &mut builds_remaining,
             )?;
         }
@@ -199,9 +222,10 @@ impl PlanetQuadtree {
     }
 
     /// Visit all visible leaf patches for rendering this frame without allocating a list.
+    /// Each visited patch reports its opacity and whether it is a fading parent overlay.
     pub fn for_each_visible<F>(&mut self, cam_local: DVec3, mut visit: F)
     where
-        F: FnMut(&Mesh, DVec3),
+        F: FnMut(&Mesh, DVec3, PatchVisual),
     {
         let cam_dist = cam_local.length().max(1.00001);
         let cam_dir = cam_local / cam_dist;
@@ -252,6 +276,7 @@ fn update_node(
     horizon_cos: f64,
     grid_res: usize,
     max_depth: u8,
+    dt_seconds: f64,
     builds_remaining: &mut usize,
 ) -> Result<(), String> {
     // Ensure node itself has GPU data
@@ -270,6 +295,7 @@ fn update_node(
             for child in children.iter_mut() {
                 child.free_gpu();
             }
+            node.child_blend = 0.0;
         }
         return Ok(());
     }
@@ -282,49 +308,79 @@ fn update_node(
     let action =
         quadtree_action_with_max_depth(node.depth, node.size, visible_hemisphere, dist, max_depth);
 
-    if action == QuadAction::Split {
-        if node.children.is_none() {
-            let half = node.size * 0.5;
-            let d = node.depth + 1;
-            let f = node.face;
-            let u = node.u_min;
-            let v = node.v_min;
-            node.children = Some(Box::new([
-                QuadNode::new(f, d, u, v, half, planet),
-                QuadNode::new(f, d, u + half, v, half, planet),
-                QuadNode::new(f, d, u, v + half, half, planet),
-                QuadNode::new(f, d, u + half, v + half, half, planet),
-            ]));
-        }
+    match action {
+        QuadAction::Split => {
+            if node.children.is_none() {
+                let half = node.size * 0.5;
+                let d = node.depth + 1;
+                let f = node.face;
+                let u = node.u_min;
+                let v = node.v_min;
+                node.children = Some(Box::new([
+                    QuadNode::new(f, d, u, v, half, planet),
+                    QuadNode::new(f, d, u + half, v, half, planet),
+                    QuadNode::new(f, d, u, v + half, half, planet),
+                    QuadNode::new(f, d, u + half, v + half, half, planet),
+                ]));
+                node.child_blend = 0.0;
+            }
 
-        if let Some(children) = &mut node.children {
-            // Sort traversal order by closest child to camera so nearest terrain refines first!
-            let mut order = [0usize, 1, 2, 3];
-            order.sort_by(|&a, &b| {
-                let da = (cam_local - children[a].center_pos).length_squared();
-                let db = (cam_local - children[b].center_pos).length_squared();
-                da.total_cmp(&db)
-            });
-            for idx in order {
-                update_node(
-                    gl,
-                    shared_ibo,
-                    &mut children[idx],
-                    planet,
-                    cam_local,
-                    cam_dir,
-                    horizon_cos,
-                    grid_res,
-                    max_depth,
-                    builds_remaining,
-                )?;
+            if let Some(children) = &mut node.children {
+                // Sort traversal order by closest child to camera so nearest terrain refines first!
+                let mut order = [0usize, 1, 2, 3];
+                order.sort_by(|&a, &b| {
+                    let da = (cam_local - children[a].center_pos).length_squared();
+                    let db = (cam_local - children[b].center_pos).length_squared();
+                    da.total_cmp(&db)
+                });
+                for idx in order {
+                    update_node(
+                        gl,
+                        shared_ibo,
+                        &mut children[idx],
+                        planet,
+                        cam_local,
+                        cam_dir,
+                        horizon_cos,
+                        grid_res,
+                        max_depth,
+                        dt_seconds,
+                        builds_remaining,
+                    )?;
+                }
             }
         }
-    } else if action == QuadAction::Merge
-        && let Some(mut children) = node.children.take()
-    {
-        for child in children.iter_mut() {
-            child.free_gpu();
+        QuadAction::Merge => {
+            if node.children.is_some() && !node.all_children_ready() {
+                // Children were never displayed (parent was still the visible patch), so freeing
+                // them cannot pop.
+                if let Some(mut children) = node.children.take() {
+                    for child in children.iter_mut() {
+                        child.free_gpu();
+                    }
+                }
+                node.child_blend = 0.0;
+            }
+        }
+        QuadAction::Keep => {}
+    }
+
+    // Finish any in-flight crossfade once all four children exist, and ramp back down before
+    // freeing children on merge so refinement/coarsening never flashes in a single frame.
+    if node.children.is_some() && node.all_children_ready() {
+        let target = if action == QuadAction::Merge {
+            0.0
+        } else {
+            1.0
+        };
+        node.child_blend = advance_patch_blend(node.child_blend, target, dt_seconds);
+        if action == QuadAction::Merge && node.child_blend <= 0.001 {
+            if let Some(mut children) = node.children.take() {
+                for child in children.iter_mut() {
+                    child.free_gpu();
+                }
+            }
+            node.child_blend = 0.0;
         }
     }
 
@@ -339,7 +395,7 @@ fn visit_node<F>(
     count: &mut usize,
     max_depth: &mut u8,
 ) where
-    F: FnMut(&Mesh, DVec3),
+    F: FnMut(&Mesh, DVec3, PatchVisual),
 {
     let angular_margin = (node.size * 1.15).min(1.65);
     if node.depth >= 1 && node.center_dir.dot(cam_dir) < (horizon_cos - angular_margin) {
@@ -349,8 +405,31 @@ fn visit_node<F>(
     if node.all_children_ready()
         && let Some(children) = &node.children
     {
+        if node.child_blend <= 0.001
+            && let Some(gpu) = &node.gpu
+        {
+            *max_depth = (*max_depth).max(node.depth);
+            *count += 1;
+            visit(&gpu.mesh, gpu.center_local, PatchVisual::OPAQUE);
+            return;
+        }
         for child in children.iter() {
             visit_node(child, cam_dir, horizon_cos, visit, count, max_depth);
+        }
+        // Parent overlay fades inversely to the children's visibility; depth stays with the
+        // children (overlay is drawn depth-test/write disabled by the renderer).
+        let parent_alpha = 1.0 - node.child_blend;
+        if parent_alpha > 0.001
+            && let Some(gpu) = &node.gpu
+        {
+            visit(
+                &gpu.mesh,
+                gpu.center_local,
+                PatchVisual {
+                    alpha: parent_alpha,
+                    overlay: true,
+                },
+            );
         }
         return;
     }
@@ -358,7 +437,7 @@ fn visit_node<F>(
     if let Some(gpu) = &node.gpu {
         *max_depth = (*max_depth).max(node.depth);
         *count += 1;
-        visit(&gpu.mesh, gpu.center_local);
+        visit(&gpu.mesh, gpu.center_local, PatchVisual::OPAQUE);
     }
 }
 

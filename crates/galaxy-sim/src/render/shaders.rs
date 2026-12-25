@@ -362,6 +362,8 @@ mod tests {
     fn quality_detail_and_point_clamp_uniform_hooks_are_wired() {
         assert!(TERRAIN_FS.contains("uniform float uTerrainDetail;"));
         assert!(TERRAIN_FS.contains("uniform float uTerrainBump;"));
+        assert!(TERRAIN_FS.contains("uniform float uAlpha;"));
+        assert!(TERRAIN_FS.contains("fragColor = vec4(color, uAlpha);"));
         assert!(TERRAIN_FS.contains("clamp(uTerrainDetail"));
         assert!(TERRAIN_FS.contains("if (uTerrainBump > 0.5"));
         assert!(SKY_DOME_FS.contains("uniform float uSkyDetail;"));

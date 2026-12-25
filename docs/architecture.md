@@ -269,15 +269,20 @@ passes run inside `Renderer::render` into an offscreen HDR scene target (`RGBA16
    shared `ScaleSample` handoff weights and view matrix.
 2. **Pass 2 — star system**: when `system_alpha > 0.005`, clear depth and draw optional orbit
    path arcs, the animated star photosphere, back-to-front distant/focused planets (gas giants
-   always use the procedural sphere path; the focused solid planet is skipped when Pass 3 owns
-   it), rings/atmospheres for those bodies, and the additive solar corona.
-3. **Pass 3 — focused planet**: for non-gas-giant focused bodies within `20` radii, ensure a
-   `PlanetQuadtree` for the current system/planet, update it with at most `16` new patch builds
-   per frame (max depth `MAX_QUADTREE_DEPTH = 12`), draw visible quadtree patches with
-   patch-local `f64` floating-origin offsets, then draw the cloud layer, planetary rings, and
-   outer atmospheric halo using snapshotted/restored GL state. Telemetry `active_patches` and
-   `max_lod_depth` update from the visible leaves and reset to zero when the quadtree path is
-   inactive.
+   always use the procedural sphere path; the focused solid planet is skipped once Pass 3 owns
+   its near/far handoff, and distant planets render clouds, rings, and atmospheres), and the
+   additive solar corona.
+3. **Pass 3 — focused planet handoff**: solid focused bodies blend continuously between the
+   distant sphere and the ultra-LOD quadtree across `12..24` radii (preloaded by `30`, retained
+   to `36` for residency hysteresis; see `sim::lod`). A focus change fades the near terrain in
+   over `0.35 s`, and the previous body's quadtree stays resident for `1.0 s` for quick focus
+   reversals. The `PlanetQuadtree` uses the tier's patch grid resolution (`9..17`), max depth,
+   and bounded build budget, and crossfades split/merge parents over `0.22 s`. While
+   `near_alpha < 1`, the distant sphere is drawn as the opaque base and the quadtree is blended
+   over it with patch-local `f64` floating-origin offsets; cloud, ring, and atmospheric halo
+   passes use the same placement and shaders across the whole band. Telemetry `active_patches`
+   and `max_lod_depth` update from the visible leaves and reset to zero when the quadtree path
+   is inactive.
 4. **Pass 4 — HDR post-processing**: bright-pass extract from the scene target into Bloom A; a
    tier-controlled number (1–3) of ping-pong separable Gaussian blur iterations (A→B horizontal,
    B→A vertical); final ACES Filmic + bloom + vignette composite of scene and Bloom A onto the
@@ -298,11 +303,12 @@ table, adaptive algorithm, benchmark notes, and screenshots.
   `canvas × effective_render_scale` (clamped to max texture) and bloom targets at
   `render_size × bloom_scale`.
 - `GalaxyEngine::tick` feeds the sanitized wall delta into the adaptive scaler; `set_quality_tier`
-  validates level `0..=3`, resets adaptation, and drops the quadtree via RAII so it rebuilds with
-  the tier's patch grid/depth/build budget. Adaptive resolution changes reallocate targets through
-  the existing drop-and-recreate path with no GPU leaks.
-- `PlanetQuadtree` now takes the tier's grid resolution (`9..=17`), max depth, and bounded build
-  budget (`MAX_PATCH_BUILD_BUDGET = 20`); deeper nodes prune/free when depth is lowered.
+  validates level `0..=3`, resets adaptation, and drops the active and retained quadtrees so the
+  next frame rebuilds with the tier's patch grid/depth/build budget. Adaptive resolution changes
+  reallocate targets through the existing drop-and-recreate path with no GPU leaks.
+- `PlanetQuadtree` takes the tier's grid resolution (`9..=17`), max depth, and bounded build
+  budget (`MAX_PATCH_BUILD_BUDGET = 20`); deeper nodes prune/free when depth is lowered, and
+  split/merge patches crossfade over `0.22 s` within the near/far handoff band.
   `build_patch_vertices_with_res` keeps the full 17×17 path byte-compatible while low tiers
   submit far fewer vertices/triangles.
 - The TypeScript client reads `QualityMetadata` from `get_hud_metadata()` to persist the selected
@@ -324,9 +330,12 @@ table, adaptive algorithm, benchmark notes, and screenshots.
   `ensure_targets` reallocates them when viewport size changes, dropping the previous targets
   (their `Drop` destroys framebuffers, textures, and renderbuffer). `render_post_process`
   binds/restores state without leaking targets.
-- `PlanetQuadtree` owns one shared index buffer plus per-patch meshes. Replacing the focused
-  system/planet destroys the old quadtree; quadtree merges free child GPU meshes; rebuild/drop
-  frees the root patches and shared index buffer.
+- `PlanetQuadtree` owns one shared index buffer plus per-patch meshes. Focus changes move the
+  previous body's quadtree to a capped retired list with a short retention timer so quick focus
+  reversals reuse GPU data; expired, evicted, or tier-mismatched quadtrees call `destroy()`,
+  quadtree merges free child GPU meshes after their crossfade completes, and renderer teardown
+  destroys both the active and retired quadtrees. Rebuild/drop frees root patches and the shared
+  index buffer.
 - Renderer per-frame allocations are minimized with reusable `body_positions_scratch` and
   `planet_order_scratch` vectors returned to the renderer after each frame. No GPU resources
   are created in `sim`, `content`, or `camera`.

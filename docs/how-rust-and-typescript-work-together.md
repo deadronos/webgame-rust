@@ -101,7 +101,7 @@ Inside `engine.tick(wallDt)` in Rust:
 3. **`Renderer::render`** executes 4 WebGL2 passes:
    - **Pass 1:** Atmospheric sky dome / Milky Way backdrop + 110,000 procedural galaxy stars + 5 hero-system landmark stars + 820 nebulae.
    - **Pass 2:** Star system (animated plasma star, orbital path arcs, distant planets/moons/rings, solar corona).
-   - **Pass 3:** Focused planet's ultra-LOD `f64` quadtree terrain, oceans, orbital clouds, planetary rings, and outer atmospheric halo.
+   - **Pass 3:** Focused planet's blended near/far handoff (distant sphere crossfading into ultra-LOD `f64` quadtree terrain across the transition band), oceans, orbital clouds, planetary rings, and outer atmospheric halo.
    - **Pass 4:** Offscreen HDR Bloom bright-pass → Gaussian blur → ACES Filmic tone mapping onto the screen.
 
 Notice how **zero vertex arrays or pixel buffers cross between JavaScript and Rust every frame**! All heavy data lives inside Rust/WASM linear memory or directly on the GPU.

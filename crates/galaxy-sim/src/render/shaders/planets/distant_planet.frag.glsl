@@ -77,6 +77,20 @@ void main() {
     float dayMask = smoothstep(-0.15, 0.2, ndotl);
     float twilight = exp(-pow((ndotl - 0.02) * 6.0, 2.0));
 
+    // Night-side city lights persist on the distant sphere so emissive detail never pops in
+    // when the near terrain path takes over.
+    if (uArchetype == 0) {
+        float nightMask = smoothstep(0.10, -0.16, ndotl);
+        if (nightMask > 0.01) {
+            float cluster = fbm(d * 6.8);
+            float grid = fbm(d * 21.0);
+            float city = smoothstep(0.56, 0.80, cluster) * smoothstep(0.24, 0.55, grid);
+            float warm = smoothstep(0.25, 0.75, fbm(d * 13.0));
+            vec3 cityCol = mix(vec3(1.0, 0.68, 0.28), vec3(1.0, 0.92, 0.68), warm);
+            emissive += cityCol * city * nightMask * 2.0;
+        }
+    }
+
     vec3 col = albedo * (0.025 + diff * 1.32) * uSunColor + emissive;
     float limb = pow(1.0 - max(dot(N, V), 0.0), 3.4);
     col += mix(uAtmoColor, uSunsetColor, twilight * 0.75) * limb * (0.08 + 0.92 * dayMask) * uAtmoDensity * 0.95;

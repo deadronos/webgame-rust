@@ -17,6 +17,7 @@ lib.rs  (thin wasm-bindgen GalaxyEngine facade; re-exports sim::bridge for contr
 - **`sim/`** — deterministic, headless simulation with no `web_sys`/render/camera/content imports:
   - `sim/universe.rs`: Keplerian orbital model, planet/system definitions, galaxy generation (single-source galaxy star/nebula/deep-sky population constants), and summaries using bridge DTOs.
   - `sim/terrain.rs`: procedural terrain height/biome field, cube-sphere mapping, quadtree LOD policy, and CPU patch vertex generation.
+  - `sim/lod.rs`: pure planet near/far LOD handoff weights, quadtree residency hysteresis, focus-change fade/retention, and patch crossfade timing.
   - `sim/scale.rs`: authoritative unit frames, zoom/preset constants, visual-orbit framing, reusable body-position buffers, and scale handoff weights.
   - `sim/time.rs`: frame-delta clamp, substep constants, authoritative `MAX_TIME_SCALE` clamp (reused as `bridge::TIME_SCALE_MAX`), and world/visual clock wrap helpers.
   - `sim/transform.rs`: shared planet axial-tilt/spin rotation (`f64` and render `f32` pair).
@@ -35,11 +36,11 @@ lib.rs  (thin wasm-bindgen GalaxyEngine facade; re-exports sim::bridge for contr
   - `camera/clearance.rs`: terrain clearance policy and spherical direction helpers.
   - `camera/telemetry.rs`: pure HUD telemetry formatting and velocity conversion/smoothing helpers producing `TelemetrySnapshot`.
 - **`render/`** — the only layer that imports `web_sys` GL bindings (apart from the wasm facade in `lib.rs`, which only requests the canvas `WebGl2RenderingContext`):
-  - `render/mod.rs`: `Renderer` orchestration and sky/galaxy, star-system, focused-planet, and HDR post-process passes, including shared planet draw helpers, quality/capability application, adaptive frame-time feeding, and tier-cache teardown.
+  - `render/mod.rs`: `Renderer` orchestration and sky/galaxy, star-system, focused-planet near/far handoff, and HDR post-process passes, including shared planet draw helpers, quality/capability application, adaptive frame-time feeding, and tier-cache teardown.
   - `render/gl.rs`: owned GL wrappers (`Program`, `Mesh`, `Buffer`, `VertexArray`, `Texture`, `Renderbuffer`, `Framebuffer`, `ColorFbo`), vertex layouts, uniform-name normalization/cache, state tracking/snapshots, and shared draw helpers.
   - `render/resources.rs`: renderer-owned cached ring meshes and post-process target groups.
   - `render/meshes.rs`: CPU mesh builders and static GPU uploads for stars, nebulae, spheres, orbit paths, and rings (sub-range point draws support quality fractions).
-  - `render/terrain.rs`: GL quadtree patch resources, quality-selected patch grid resolution, max depth/build-budget updates, visibility traversal, and vertex upload from `sim::terrain` CPU buffers through `render::gl`.
+  - `render/terrain.rs`: GL quadtree patch resources, quality-selected patch grid resolution, max depth/build-budget updates, split/merge crossfades, visibility traversal, and vertex upload from `sim::terrain` CPU buffers through `render::gl`.
   - `render/shaders.rs` + `render/shaders/**/*.glsl`: compile-time composed GLSL ES 3.00 shader modules and shared chunks.
 - **`lib.rs`** — wasm-bindgen boundary only: owns `GalaxyEngine`, requests the canvas WebGL2 context, loads/validates the catalog via `GalaxyUniverse::try_generate`, wires `CameraController` + `Renderer`, validates/clamps bridge commands (including `set_quality_tier` levels 0..=3), feeds sanitized frame time to adaptive scaling in `tick`, exposes metadata (`get_systems_catalog`, `get_cinematic_scenes`, `get_zoom_presets`, `get_hud_metadata`) and live telemetry (including quality/adaptive/HDR state), and keeps `pub use crate::sim::bridge` for the contract generator/test path.
 
