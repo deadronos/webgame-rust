@@ -125,6 +125,17 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
   await expect(page.locator("#target-title")).not.toHaveText("");
   await expect(page.locator(".scene-card")).toHaveCount(7);
   await expect(page.locator(".system-block")).toHaveCount(5);
+  // Control limits and shortcut help render from Rust/bridge metadata.
+  await expect(page.locator("#slider-timescale")).toHaveAttribute("max", "200");
+  await expect(page.locator("#slider-timescale")).toHaveAttribute("step", "0.5");
+  await expect(page.locator("#slider-timescale")).toHaveValue("1");
+  await expect(page.locator("#out-timescale")).toHaveText("1.0×");
+  await expect(page.locator("#slider-bloom")).toHaveAttribute("max", "1.5");
+  await expect(page.locator("#slider-bloom")).toHaveAttribute("step", "0.02");
+  await expect(page.locator("#out-bloom")).toHaveText("0.42");
+  await expect(page.locator("#keybind-grid .keybind")).toHaveCount(7);
+  await expect(page.locator("#keybind-grid")).toContainText("1 – 7");
+  await expect(page.locator("#keybind-grid")).toContainText("C / N / Space / O / H");
 
   const initialProbe = await expectRenderedCanvas(page, "initial galaxy");
   expect(initialProbe.width).toBe(initialProbe.clientWidth);
@@ -172,6 +183,20 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
   await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs hidden");
   await page.locator("#btn-orbits").click();
+  await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs shown");
+
+  // External keyboard shortcut changes are reflected from the next telemetry snapshot
+  // once focus leaves the clicked toolbar button.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
+  await page.keyboard.press("o");
+  await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs hidden");
+  await page.keyboard.press("o");
   await expect(page.locator("#btn-orbits")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#a11y-status")).toHaveText("Orbital arcs shown");
 

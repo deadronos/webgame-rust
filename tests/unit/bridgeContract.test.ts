@@ -3,17 +3,25 @@ import { describe, expect, it } from "vitest";
 import {
   BridgeContractError,
   decodeCinematicScenes,
+  decodeHudMetadata,
   decodeSystemsCatalog,
   decodeTelemetry,
   decodeZoomPresets,
 } from "../../src/engine/bridge.ts";
-import { makeTelemetry, sampleScenes, sampleSystems, sampleZoomPresets } from "./domFixture.ts";
+import {
+  makeTelemetry,
+  sampleHudMetadata,
+  sampleScenes,
+  sampleSystems,
+  sampleZoomPresets,
+} from "./domFixture.ts";
 
 describe("bridge contract decoders", () => {
-  it("accepts valid summaries, scenes, zoom presets, and telemetry", () => {
+  it("accepts valid summaries, scenes, zoom presets, HUD metadata, and telemetry", () => {
     expect(decodeSystemsCatalog(sampleSystems)).toEqual(sampleSystems);
     expect(decodeCinematicScenes(sampleScenes)).toEqual(sampleScenes);
     expect(decodeZoomPresets(sampleZoomPresets)).toEqual(sampleZoomPresets);
+    expect(decodeHudMetadata(sampleHudMetadata)).toEqual(sampleHudMetadata);
     expect(decodeTelemetry(makeTelemetry())).toEqual(makeTelemetry());
   });
 
@@ -36,6 +44,15 @@ describe("bridge contract decoders", () => {
     );
     expect(() => decodeTelemetry({ ...makeTelemetry(), planet_name: undefined })).toThrowError(
       /telemetry\.planet_name/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), show_orbits: "yes" })).toThrowError(
+      /telemetry\.show_orbits/,
+    );
+    expect(() =>
+      decodeTelemetry({ ...makeTelemetry(), bloom_strength: Number.POSITIVE_INFINITY }),
+    ).toThrowError(/telemetry\.bloom_strength/);
+    expect(() => decodeTelemetry({ ...makeTelemetry(), selected_scene_id: -1 })).toThrowError(
+      /telemetry\.selected_scene_id/,
     );
   });
 
@@ -91,6 +108,52 @@ describe("bridge contract decoders", () => {
     );
     expect(() => decodeZoomPresets([{ ...sampleZoomPresets[0], level: 4 }])).toThrowError(
       /zoom_presets\[0\]\.level/,
+    );
+  });
+
+  it("validates HUD metadata limits, shortcuts, help, and initial state", () => {
+    expect(() => decodeHudMetadata(null)).toThrowError(/hud_metadata/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        time_scale: { ...sampleHudMetadata.time_scale, max: 0 },
+      }),
+    ).toThrowError(/hud_metadata\.time_scale\.max/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        time_scale: { ...sampleHudMetadata.time_scale, step: 0 },
+      }),
+    ).toThrowError(/hud_metadata\.time_scale\.step/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        bloom_strength: { ...sampleHudMetadata.bloom_strength, default_value: 5 },
+      }),
+    ).toThrowError(/hud_metadata\.bloom_strength\.default_value/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        shortcuts: [{ ...sampleHudMetadata.shortcuts[0], command: "launch_rocket" }],
+      }),
+    ).toThrowError(/hud_metadata\.shortcuts\[0\]\.command/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        shortcuts: [sampleHudMetadata.shortcuts[0], sampleHudMetadata.shortcuts[0]],
+      }),
+    ).toThrowError(/hud_metadata\.shortcuts\[1\]\.code/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        help: [{ keys: "H", description: 42 }],
+      }),
+    ).toThrowError(/hud_metadata\.help\[0\]\.description/);
+    expect(() => decodeHudMetadata({ ...sampleHudMetadata, initial_scene_id: -1 })).toThrowError(
+      /hud_metadata\.initial_scene_id/,
+    );
+    expect(() => decodeHudMetadata({ ...sampleHudMetadata, initial_paused: "no" })).toThrowError(
+      /hud_metadata\.initial_paused/,
     );
   });
 });

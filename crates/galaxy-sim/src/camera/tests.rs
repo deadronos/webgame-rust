@@ -76,10 +76,10 @@ fn new_camera_starts_in_grand_odyssey_cinematic() {
     assert!(c.target_alt_radii > 30_000.0);
     assert_eq!(c.cinematic_caption, CinematicScene::GrandOdyssey.label());
     assert!(c.warp.is_none());
-    assert!(c.show_orbits);
-    assert!(!c.paused);
-    assert!((c.time_scale - 1.0).abs() < 1e-12);
-    assert!((c.bloom_strength - 0.42).abs() < 1e-6);
+    assert_eq!(c.show_orbits, DEFAULT_SHOW_ORBITS);
+    assert_eq!(c.paused, DEFAULT_PAUSED);
+    assert_eq!(c.time_scale, DEFAULT_TIME_SCALE);
+    assert_eq!(c.bloom_strength, DEFAULT_BLOOM_STRENGTH as f32);
     assert_eq!(c.key_mask, 0);
     assert!(c.warp.is_none());
 }
@@ -625,26 +625,34 @@ fn telemetry_reports_regimes_altitudes_and_zoom_progress() {
     warp.system_index = 0;
     warp.planet_index = 1;
     warp.zoom_to_preset(3, universe);
-    let t = warp.telemetry(universe, 0, 0);
-    assert_eq!(t.mode, FlightMode::Warp);
-    assert_eq!(t.cinematic_id, -1);
+    let warp = warp.telemetry(universe, 0, 0);
+    assert_eq!(warp.mode, FlightMode::Warp);
+    assert_eq!(warp.cinematic_id, -1);
+    assert_eq!(warp.selected_scene_id, 0);
     assert_eq!(
-        t.cinematic_caption,
+        warp.cinematic_caption,
         "Warping to Helios Prime / Aurelia Prime"
     );
     let cinematic = CameraController::new();
     let t = cinematic.telemetry(universe, 0, 0);
     assert_eq!(t.mode, FlightMode::Cinematic);
     assert_eq!(t.cinematic_id, 0);
+    assert_eq!(t.selected_scene_id, 0);
     assert_eq!(t.cinematic_caption, CinematicScene::GrandOdyssey.label());
+    assert_eq!(t.show_orbits, DEFAULT_SHOW_ORBITS);
+    assert_eq!(t.bloom_strength, f64::from(DEFAULT_BLOOM_STRENGTH as f32));
 
-    // Pause / time scale are reflected.
+    // Pause / time scale / orbit / bloom controls are reflected.
     let mut controls = manual_camera(0, 1, 25.0);
     controls.paused = true;
     controls.time_scale = 12.5;
+    controls.show_orbits = false;
+    controls.bloom_strength = 0.75;
     let t = controls.telemetry(universe, 0, 0);
     assert!(t.paused);
     assert!((t.time_scale - 12.5).abs() < 1e-12);
+    assert!(!t.show_orbits);
+    assert!((t.bloom_strength - 0.75).abs() < 1e-6);
 
     // Zoom progress follows the documented logarithmic scale and clamps.
     let mut progress = manual_camera(0, 1, scale::MIN_ALT_RADII);

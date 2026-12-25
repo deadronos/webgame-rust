@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import type { HudClient, ZoomPresetLevel } from "../../src/ui/hudContract.ts";
 import type {
+  HudMetadata,
   PlanetAction,
   PlanetArchetype,
   SceneSummary,
@@ -195,6 +196,72 @@ export const sampleZoomPresets: readonly ZoomPresetSummary[] = [
   },
 ];
 
+export const sampleHudMetadata: HudMetadata = {
+  time_scale: {
+    min: 0,
+    max: 200,
+    step: 0.5,
+    default_value: 1,
+    decimals: 1,
+    suffix: "×",
+  },
+  bloom_strength: {
+    min: 0,
+    max: 1.5,
+    step: 0.02,
+    default_value: 0.42,
+    decimals: 2,
+    suffix: "",
+  },
+  shortcuts: [
+    {
+      command: "toggle_cinematic",
+      code: "KeyC",
+      key_label: "C",
+      help_action: "Cinematic",
+    },
+    {
+      command: "next_scene",
+      code: "KeyN",
+      key_label: "N",
+      help_action: "Next Scene",
+    },
+    {
+      command: "toggle_pause",
+      code: "Space",
+      key_label: "Space",
+      help_action: "Pause World",
+    },
+    {
+      command: "toggle_orbits",
+      code: "KeyO",
+      key_label: "O",
+      help_action: "Orbits",
+    },
+    {
+      command: "toggle_hud",
+      code: "KeyH",
+      key_label: "H",
+      help_action: "Toggle HUD",
+    },
+  ],
+  help: [
+    { keys: "Scroll Wheel", description: "Seamless Log Zoom (120 kly ↔ Surface)" },
+    { keys: "Left Drag", description: "Orbit / Glide Across Surface" },
+    { keys: "Right Drag", description: "Tilt Horizon Look Angle" },
+    { keys: "W / S / A / D", description: "Zoom & Lateral Flight (Shift = Boost)" },
+    { keys: "Q / E", description: "Latitude Glide" },
+    { keys: "1 – 3", description: "Launch Curated Cinematic Flyover" },
+    {
+      keys: "C / N / Space / O / H",
+      description: "Cinematic · Next Scene · Pause World · Orbits · Toggle HUD",
+    },
+  ],
+  initial_scene_id: 0,
+  initial_paused: false,
+  initial_show_orbits: true,
+};
+
 export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): TelemetrySnapshot {
   return {
     system_index: 0,
@@ -211,9 +278,12 @@ export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): Telem
     speed_display: "12.3 km/s",
     mode: "cinematic",
     cinematic_id: 0,
+    selected_scene_id: 0,
     cinematic_caption: "Grand Odyssey · Sweeping 95,000 light-years above the Spiral Galaxy",
     time_scale: 1,
     paused: false,
+    show_orbits: true,
+    bloom_strength: 0.42,
     active_patches: 128,
     max_lod_depth: 7,
     zoom_progress: 0.4567,
@@ -237,12 +307,14 @@ export interface FakeHudData {
   readonly systems?: readonly SystemSummary[];
   readonly scenes?: readonly SceneSummary[];
   readonly zoomPresets?: readonly ZoomPresetSummary[];
+  readonly metadata?: HudMetadata;
   readonly telemetry?: TelemetrySnapshot;
 }
 
 export function createFakeHudClient(data: FakeHudData = {}): {
   client: HudClient;
   calls: HudClientCalls;
+  setTelemetry: (next: TelemetrySnapshot) => void;
 } {
   const calls: HudClientCalls = {
     zoomPreset: [],
@@ -255,37 +327,57 @@ export function createFakeHudClient(data: FakeHudData = {}): {
     setShowOrbits: [],
     setBloomStrength: [],
   };
+  let telemetry = data.telemetry ?? makeTelemetry();
+  const metadata = data.metadata ?? sampleHudMetadata;
 
   const client: HudClient = {
     getSystemsCatalog: () => data.systems ?? sampleSystems,
     getCinematicScenes: () => data.scenes ?? sampleScenes,
     getZoomPresets: () => data.zoomPresets ?? sampleZoomPresets,
-    getTelemetry: () => data.telemetry ?? makeTelemetry(),
+    getHudMetadata: () => metadata,
+    getTelemetry: () => telemetry,
     zoomPreset: (level) => {
       calls.zoomPreset.push(level);
     },
     startCinematic: (sceneId) => {
       calls.startCinematic.push(sceneId);
+      telemetry = {
+        ...telemetry,
+        mode: "cinematic",
+        cinematic_id: sceneId,
+        selected_scene_id: sceneId,
+      };
     },
     exitCinematic: () => {
       calls.exitCinematic.push(1);
+      telemetry = { ...telemetry, mode: "manual", cinematic_id: -1 };
     },
     warpToBodyPreset: (systemIndex, planetIndex, level) => {
       calls.warpToBodyPreset.push([systemIndex, planetIndex, level]);
     },
     setTimeScale: (scale) => {
       calls.setTimeScale.push(scale);
+      telemetry = { ...telemetry, time_scale: scale };
     },
     setPaused: (paused) => {
       calls.setPaused.push(paused);
+      telemetry = { ...telemetry, paused };
     },
     setShowOrbits: (show) => {
       calls.setShowOrbits.push(show);
+      telemetry = { ...telemetry, show_orbits: show };
     },
     setBloomStrength: (strength) => {
       calls.setBloomStrength.push(strength);
+      telemetry = { ...telemetry, bloom_strength: strength };
     },
   };
 
-  return { client, calls };
+  return {
+    client,
+    calls,
+    setTelemetry: (next) => {
+      telemetry = next;
+    },
+  };
 }

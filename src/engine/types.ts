@@ -3,12 +3,17 @@
 // `crates/galaxy-sim/src/bridge.rs`; `npm run contract:check` verifies drift.
 export type {
   FlightMode,
+  HelpEntry,
+  HudCommandId,
+  HudMetadata,
   PlanetAction,
   PlanetActionId,
   PlanetArchetype,
   PlanetSummary,
   ScaleRegime,
   SceneSummary,
+  ShortcutBinding,
+  SliderMetadata,
   SystemSummary,
   TelemetrySnapshot,
   ZoomPreset,

@@ -7,6 +7,10 @@
 use glam::DVec3;
 
 use crate::content::scenes::CinematicScene;
+use crate::sim::bridge::{
+    DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_SHOW_ORBITS, DEFAULT_TIME_SCALE,
+    clamp_time_scale,
+};
 use crate::sim::frame::RenderFrame;
 use crate::sim::math::smoothstep;
 use crate::sim::scale::{self, ScaleSample};
@@ -115,21 +119,21 @@ impl CameraController {
             cam_right: DVec3::X,
             fov_y_rad: 52.0_f64.to_radians(),
             key_mask: 0,
-            show_orbits: true,
-            bloom_strength: 0.42,
+            show_orbits: DEFAULT_SHOW_ORBITS,
+            bloom_strength: DEFAULT_BLOOM_STRENGTH as f32,
             sim_time: 12.0,
             real_time: 0.0,
             visual_time: 0.0,
-            time_scale: 1.0,
-            paused: false,
+            time_scale: DEFAULT_TIME_SCALE,
+            paused: DEFAULT_PAUSED,
             warp: None,
-            cinematic_scene: CinematicScene::GrandOdyssey,
+            cinematic_scene: CinematicScene::DEFAULT,
             cinematic_time: 0.0,
             cinematic_caption: "Sweeping across the 4-arm Spiral Galaxy".to_string(),
             camera_speed_km_s: 0.0,
             last_speed_sample: None,
         };
-        ctrl.start_cinematic(CinematicScene::GrandOdyssey);
+        ctrl.start_cinematic(CinematicScene::DEFAULT);
         ctrl
     }
     /// Deterministic stepping entrypoint used by the engine, tests and replays.
@@ -149,11 +153,7 @@ impl CameraController {
         self.real_time += wall_dt;
         self.visual_time = self.real_time.rem_euclid(VISUAL_TIME_WRAP_SECONDS);
 
-        let scale = if self.time_scale.is_finite() {
-            self.time_scale.clamp(0.0, 200.0)
-        } else {
-            0.0
-        };
+        let scale = clamp_time_scale(self.time_scale);
         let substeps = ((wall_dt / MAX_SUBSTEP_SECONDS).ceil() as usize).max(1);
         let sub_dt = wall_dt / substeps as f64;
 

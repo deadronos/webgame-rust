@@ -2,11 +2,13 @@ import initWasm, { GalaxyEngine } from "../wasm-pkg/galaxy_sim.js";
 import { normalizeError } from "../errors.ts";
 import {
   decodeCinematicScenes,
+  decodeHudMetadata,
   decodeSystemsCatalog,
   decodeTelemetry,
   decodeZoomPresets,
 } from "./bridge.ts";
 import type {
+  HudMetadata,
   SceneSummary,
   SystemSummary,
   TelemetrySnapshot,
@@ -117,6 +119,10 @@ export class GalaxyClient {
 
   public getZoomPresets(): readonly ZoomPresetSummary[] {
     return decodeZoomPresets(this.requireEngine().get_zoom_presets());
+  }
+
+  public getHudMetadata(): HudMetadata {
+    return decodeHudMetadata(this.requireEngine().get_hud_metadata());
   }
 
   public getTelemetry(): TelemetrySnapshot {

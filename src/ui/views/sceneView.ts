@@ -14,7 +14,7 @@ export function renderSceneView(
   scenes: readonly SceneSummary[],
   handlers: SceneHandlers,
   signal: AbortSignal,
-  initialActiveSceneId = scenes[0]?.id ?? -1,
+  initialActiveSceneId: number,
 ): SceneView {
   list.replaceChildren();
 
