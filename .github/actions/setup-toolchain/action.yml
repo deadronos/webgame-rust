@@ -1,0 +1,34 @@
+name: Setup project toolchain
+description: Install pinned Rust, wasm-pack, Node.js, and npm, then install npm dependencies
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust 1.99.1 with wasm32 target, rustfmt, and clippy
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        toolchain: "1.99.1"
+        targets: wasm32-unknown-unknown
+        components: rustfmt, clippy
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+
+    - name: Install wasm-pack 0.15.0
+      uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-pack@0.15.0
+
+    - name: Setup Node.js 24
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+        cache: npm
+
+    - name: Install pinned npm 11.20.0
+      shell: bash
+      run: npm install --global npm@11.20.0
+
+    - name: Install npm dependencies
+      shell: bash
+      run: npm ci

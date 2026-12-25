@@ -11,7 +11,8 @@ export default defineConfig({
   },
   build: {
     target: "esnext",
-    sourcemap: true,
+    // Production Pages builds intentionally omit source maps; `vite dev` still serves them locally.
+    sourcemap: false,
   },
   optimizeDeps: {
     exclude: ["./src/wasm-pkg/galaxy_sim.js"],

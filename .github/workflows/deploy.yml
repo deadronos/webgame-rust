@@ -24,37 +24,19 @@ jobs:
     name: Build Rust/WASM & Vite Bundle
     needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable with wasm32 target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install wasm-pack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Setup pinned toolchain and dependencies
+        uses: ./.github/actions/setup-toolchain
 
       - name: Build Rust WebAssembly package
         run: npm run wasm:build
 
-      - name: Typecheck (TypeScript 7), lint (oxlint), and format check (oxfmt)
-        run: npm run check
+      - name: Typecheck TypeScript
+        run: npm run typecheck
 
       - name: Build production Vite bundle for GitHub Pages
         run: npx vite build --base="/${{ github.event.repository.name }}/"
