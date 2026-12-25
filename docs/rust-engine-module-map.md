@@ -27,10 +27,10 @@ lib.rs  (thin wasm-bindgen GalaxyEngine facade; re-exports sim::bridge for contr
   - `content/catalog.rs` + `content/catalog.toml`: declarative hero star systems, planets, and moons; deserialization, shared/archetype defaults, slug/parent resolution, structured validation, and `GalaxyUniverse::try_generate` composition with startup errors reported through the bridge.
   - `content/scenes.rs`: cinematic scene enum, labels/descriptions, ordered/shortcut HUD scene summaries, and `hud_metadata` derivation (slider metadata, metadata-bound shortcuts, help rows, and initial state).
 - **`camera/`** — camera state and direction, with no GL state:
-  - `camera/mod.rs`: `CameraController` state, deterministic `step`, velocity estimator, spherical pose, `build_render_frame`.
-  - `camera/input.rs`: manual takeover, pointer/wheel/key mapping, pause state, manual flight integration.
+  - `camera/mod.rs`: `CameraController` state, deterministic `step`, velocity estimator, spherical/log-radius pose interpolation and quaternion handoff blending, `build_render_frame`.
+  - `camera/input.rs`: seamless manual takeover blend, pointer/wheel/key mapping, pause state, manual flight integration.
   - `camera/warp.rs`: warp transitions and scale-preset navigation.
-  - `camera/director.rs`: cinematic scene selection, deterministic timelines, and flyover choreography.
+  - `camera/director.rs`: cinematic scene selection, deterministic timelines, entry blends, chapter transfer arcs, loop closure, and flyover choreography.
   - `camera/clearance.rs`: terrain clearance policy and spherical direction helpers.
   - `camera/telemetry.rs`: pure HUD telemetry formatting and velocity conversion/smoothing helpers producing `TelemetrySnapshot`.
 - **`render/`** — the only layer that imports `web_sys` GL bindings (apart from the wasm facade in `lib.rs`, which only requests the canvas `WebGl2RenderingContext`):

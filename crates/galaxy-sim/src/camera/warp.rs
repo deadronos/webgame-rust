@@ -37,6 +37,7 @@ impl CameraController {
         let p_idx = planet_index.min(universe.systems[sys_idx].planets.len().saturating_sub(1));
 
         self.take_manual_control();
+        self.manual_blend = None;
         self.reset_velocity_estimator();
 
         let changing_system = sys_idx != self.system_index;

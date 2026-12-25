@@ -2,7 +2,7 @@
 
 A real-time 3D galaxy-to-planet-surface WebGL2 simulation powered by **Rust + WebAssembly**, paired with **TypeScript 7**, **Vite 8**, **oxlint**, and **oxfmt**.
 
-Zoom continuously from **120,000+ light-years** above a barred spiral galaxy of 110,000 procedural stars straight down into star systems, planetary orbits, atmospheres, and **low-altitude `f64` procedural mountain & canyon flyovers**—with no page loads or asset streaming. The system↔galaxy handoff crossfades between frames, and the looping *Grand Odyssey* cinematic deliberately cuts from Vespera II back to the galaxy at the end of its 126 s cycle.
+Zoom continuously from **120,000+ light-years** above a barred spiral galaxy of 110,000 procedural stars straight down into star systems, planetary orbits, atmospheres, and **low-altitude `f64` procedural mountain & canyon flyovers**—with no page loads or asset streaming. The system↔galaxy handoff crossfades between frames, and the looping *Grand Odyssey* cinematic closes seamlessly back into its opening galaxy sweep through a bounded high-altitude loop transition at the end of its 126 s cycle.
 
 ## Highlights
 
@@ -13,7 +13,7 @@ Zoom continuously from **120,000+ light-years** above a barred spiral galaxy of 
   - **Stabilized Cinematic Camera & 7 Curated Flyovers**: *Grand Galactic Odyssey*, *Aurelia Sunset Flyover*, *Borealis Ring-Shadow Skim*, *Pyros Caldera Magma Run*, *Titanis Under Hyperion*, *Vespera Bioluminescent Dusk*, and *Spiral Galaxy Panorama*.
 - **Modern Web Tooling**
   - **TypeScript 7** (`tsc`), **Vite 8**, **oxlint**, and **oxfmt**.
-  - Accessible, metadata-driven flight-deck HUD with Galactic Atlas & Scenes popovers, engine-authoritative control state (sliders, shortcuts, help, pause/orbit/bloom state), and instant manual takeover.
+  - Accessible, metadata-driven flight-deck HUD with Galactic Atlas & Scenes popovers, engine-authoritative control state (sliders, shortcuts, help, pause/orbit/bloom state), and seamless manual takeover.
 
 ## How It Works
 
@@ -36,7 +36,7 @@ All spatial units, zoom clamps, presets, progress normalization, and the galaxy/
 
 - **World / simulation clock (`sim_time`)**: advances by the clamped wall delta × **World Time Scale** unless paused. Drives orbital positions, planetary rotation, terrain phase/clearance, and all world shaders (clouds, ocean waves, star plasma/corona, lava, bioluminescence, gas-giant bands).
 - **Visual / ornament clock (`visual_time`)**: decorative starfield/galaxy twinkle only. Continues in real time regardless of pause or world time scale.
-- **Cinematic / director clock (`cinematic_time`)**: advances in real time from the current scene start and drives the deterministic cinematic camera spline/flyovers. Camera motion (manual, warp, cinematic) continues while world time is paused.
+- **Cinematic / director clock (`cinematic_time`)**: advances in real time from the current scene start and drives the deterministic cinematic camera spline/flyovers. Scene changes and manual takeover blend from the current camera pose over short deterministic, frame-rate-independent transitions; *Grand Odyssey* uses bounded high-altitude transfer arcs between chapters and its 126 s loop closes on the exact opening pose. Camera motion (manual, warp, cinematic) continues while world time is paused.
 - **Input / wall clock (`real_time`)**: monotonic wall time fed by `requestAnimationFrame`. The TypeScript boundary clamps frame deltas to `[0, 0.08]` seconds and the Rust engine enforces the same cap defensively; there is intentionally no minimum delta, so pauses/tab suspensions never inject motion. Camera updates integrate in bounded substeps (≤ `1/120` s), and `CameraController::step` is the deterministic stepping entrypoint for tests/replays.
 - **Pause (`Space`) and World Time Scale** freeze/scale world time only. The HUD slider uses engine metadata (`[0, 200]`); `set_time_scale` clamps finite values to `[0, 200]` and maps non-finite input to `0`. Cinematic camera motion, manual flight, and starfield twinkle continue in real time, and paused telemetry reports zero world speed.
 - **Precision wrapping**: `sim_time` wraps at `2π / 0.0005 ≈ 12566.37` s (all authored orbital mean motions, rotation rates, and world-shader rates are integer multiples of `0.0005` rad/s) and `visual_time` wraps at `2π / 0.1 ≈ 62.83` s, preserving phase continuity for arbitrarily long sessions.

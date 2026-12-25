@@ -116,7 +116,7 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
 | `real_time` | `CameraController::real_time` | Monotonic wall time; never paused or scaled | Wall/input anchor for manual and warp camera smoothing |
 | `sim_time` | `CameraController::sim_time` | `wall_dt × time_scale` unless paused; wrapped into `[0, SIM_TIME_WRAP_SECONDS)` | Orbital positions, planet rotation, terrain phase/clearance, and all world shader `uTime` values (star plasma/corona, terrain ocean/lava/bioluminescence, clouds, gas-giant bands) |
 | `visual_time` | `CameraController::visual_time` | Wall time regardless of pause or time scale; wrapped into `[0, VISUAL_TIME_WRAP_SECONDS)` | Decorative galaxy-star and sky-star twinkle only |
-| `cinematic_time` | `CameraController::cinematic_time` | Wall time from the current cinematic start; resets on `start_cinematic`; no pause or scale | Deterministic cinematic pose sampling |
+| `cinematic_time` | `CameraController::cinematic_time` | Wall time from the current cinematic start; resets on `start_cinematic`; no pause or scale | Deterministic cinematic pose sampling and entry-blend progress |
 
 - World clock wrap: `2π / 0.0005 ≈ 12566.37` s (`SIM_RATE_GRID = 0.0005` rad/s). Every authored
   orbit, rotation, and world-shader rate is an integer multiple of that grid so wrapping
@@ -142,6 +142,13 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
   tests; it advances `sim_time` only when not paused, integrates in bounded substeps, and
   resets the velocity estimator on pause or reference changes so suspended/zero-delta frames
   never inject motion.
+- Cinematic continuity: every pose is sampled deterministically from `(scene, cinematic_time,
+  sim_time)` (plus a short captured-pose entry blend from the current manual/warp/cinematic
+  camera). Grand Odyssey chapter switches use bounded high-altitude transfer arcs with terrain
+  clearance checks, and its 126 s loop transition lands on the exact opening galaxy pose.
+  Manual takeover captures the current basis and blends into manual authority over a short
+  fixed-duration transition instead of snapping orientation; ringed/moonrise framing and the
+  full timeline are covered by camera unit tests.
 
 ## Declarative content pipeline
 
@@ -319,9 +326,10 @@ lib.rs facade
   worlds.
 - **Add a cinematic scene**: add a `CinematicScene` variant with id, `from_id`, label,
   description, and `DEFAULT` if needed; include it in `all_scene_summaries` (order drives the
-  shortcut metadata and combined HUD help range), selection targets in `start_cinematic`, and
-  choreography in `camera/director.rs`. Keep tests for scene ordering, unique names, valid
-  poses/clearance, and update inventory docs when the count changes.
+  shortcut metadata and combined HUD help range) and choreography in `camera/director.rs`
+  (entries and focus switches automatically blend from the current pose through the director's
+  deterministic transitions). Keep tests for scene ordering, unique names, valid
+  poses/clearance/framing, and update inventory docs when the count changes.
 - **Adjust scale limits, presets, or HUD control limits**: edit the single-source constants and
   `preset_alt_radii` in `sim/scale.rs`, plus control limits/defaults in `sim/bridge.rs`
   (`TIME_SCALE_*`, `BLOOM_STRENGTH_*`; `TIME_SCALE_MAX` reuses `sim::time::MAX_TIME_SCALE`).

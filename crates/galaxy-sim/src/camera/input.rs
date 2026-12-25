@@ -4,15 +4,28 @@ use glam::DVec3;
 
 use crate::sim::math::smoothstep;
 use crate::sim::scale;
+use crate::sim::terrain::surface_radius_norm;
+use crate::sim::transform::planet_rotation_mat3_d;
 use crate::sim::universe::GalaxyUniverse;
 
 use super::clearance::{compute_min_clearance, spherical_dir};
-use super::{CameraController, CameraMode};
+use super::{
+    CameraController, CameraMode, ManualBlend, decompose_horizon_pitch, interpolate_pose,
+    spherical_pose,
+};
+
+/// Duration of the seamless manual-takeover orientation/position blend (seconds).
+const MANUAL_HANDOFF_BLEND_SECONDS: f64 = 1.0;
+/// Minimum ground clearance maintained while blending a cinematic pose into manual flight.
+const MANUAL_BLEND_FLOOR_CLEARANCE: f64 = 0.002;
 
 impl CameraController {
     pub fn take_manual_control(&mut self) {
         if self.mode != CameraMode::Manual {
-            // Sync spherical orbit state from current camera position so handoff is 100% seamless with ZERO jump!
+            // Capture the exact rendered pose for the handoff blend, then sync spherical orbit
+            // state from it. The camera fields themselves are not mutated here, so takeover is
+            // frame-exact and the short time-based blend removes any orientation drift.
+            let from_pose = self.capture_pose();
             let raw_len = self.cam_rel_planet.length();
             let raw_dir = self.cam_rel_planet.normalize_or_zero();
             let dir = if raw_dir.length_squared() < 1e-12 {
@@ -27,19 +40,17 @@ impl CameraController {
             self.target_pitch = self.pitch;
             self.yaw = dir.z.atan2(dir.x);
             self.target_yaw = self.yaw;
-            // Estimate current horizon pitch tilt
-            let to_center = -dir;
-            let pitch_up = self.cam_forward.dot(dir).clamp(-1.0, 1.0);
-            let forward_align = self.cam_forward.dot(to_center);
-            self.horizon_pitch = if forward_align < 0.7 {
-                (0.75 + pitch_up * 0.5).clamp(0.0, 1.38)
-            } else {
-                0.0
-            };
-            self.target_horizon_pitch = self.horizon_pitch;
+            let horizon_pitch = decompose_horizon_pitch(dir, self.cam_forward);
+            self.horizon_pitch = horizon_pitch;
+            self.target_horizon_pitch = horizon_pitch;
             self.roll = 0.0;
             self.mode = CameraMode::Manual;
             self.warp = None;
+            self.manual_blend = Some(ManualBlend {
+                from: from_pose,
+                elapsed: 0.0,
+                duration: MANUAL_HANDOFF_BLEND_SECONDS,
+            });
             self.reset_velocity_estimator();
         }
     }
@@ -145,6 +156,35 @@ impl CameraController {
             self.target_alt_radii = self.target_alt_radii.max(min_alt);
         }
 
-        self.apply_spherical_pose(dir, 1.0 + self.alt_radii, self.horizon_pitch, self.roll);
+        let manual_pose = spherical_pose(dir, 1.0 + self.alt_radii, self.horizon_pitch, self.roll);
+        if let Some(mut blend) = self.manual_blend {
+            blend.elapsed += dt;
+            let progress = (blend.elapsed / blend.duration.max(1e-9)).clamp(0.0, 1.0);
+            if progress >= 1.0 {
+                self.manual_blend = None;
+                self.set_pose_fields(manual_pose);
+                self.alt_radii = scale::clamp_alt_radii((manual_pose.radius() - 1.0).max(0.0));
+            } else {
+                let mut blended = interpolate_pose(blend.from, manual_pose, progress, None);
+                let blended_dir = blended.direction();
+                let rot_d = planet_rotation_mat3_d(planet, self.sim_time);
+                let ground = surface_radius_norm(planet, rot_d.transpose() * blended_dir);
+                let min_radius = ground + MANUAL_BLEND_FLOOR_CLEARANCE;
+                if blended.radius() < min_radius {
+                    blended.cam_rel_planet = blended_dir * min_radius;
+                    let right = blended
+                        .cam_forward
+                        .cross(blended.cam_up)
+                        .normalize_or_zero();
+                    blended.cam_right = right;
+                }
+                self.set_pose_fields(blended);
+                self.alt_radii = scale::clamp_alt_radii((blended.radius() - 1.0).max(0.0));
+                self.manual_blend = Some(blend);
+            }
+        } else {
+            self.set_pose_fields(manual_pose);
+            self.alt_radii = scale::clamp_alt_radii((manual_pose.radius() - 1.0).max(0.0));
+        }
     }
 }
