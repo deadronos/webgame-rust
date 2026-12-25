@@ -270,8 +270,8 @@ passes run inside `Renderer::render` into an offscreen HDR scene target (`RGBA16
 2. **Pass 2 — star system**: when `system_alpha > 0.005`, clear depth and draw optional orbit
    path arcs, the animated star photosphere, back-to-front distant/focused planets (gas giants
    always use the procedural sphere path; the focused solid planet is skipped once Pass 3 owns
-   its near/far handoff, and distant planets render clouds, rings, and atmospheres), and the
-   additive solar corona.
+   its near/far handoff, and distant planets render shared material features plus clouds, rings,
+   and atmospheres), and the additive solar corona.
 3. **Pass 3 — focused planet handoff**: solid focused bodies blend continuously between the
    distant sphere and the ultra-LOD quadtree across `12..24` radii (preloaded by `30`, retained
    to `36` for residency hysteresis; see `sim::lod`). A focus change fades the near terrain in
@@ -279,10 +279,12 @@ passes run inside `Renderer::render` into an offscreen HDR scene target (`RGBA16
    reversals. The `PlanetQuadtree` uses the tier's patch grid resolution (`9..17`), max depth,
    and bounded build budget, and crossfades split/merge parents over `0.22 s`. While
    `near_alpha < 1`, the distant sphere is drawn as the opaque base and the quadtree is blended
-   over it with patch-local `f64` floating-origin offsets; cloud, ring, and atmospheric halo
-   passes use the same placement and shaders across the whole band. Telemetry `active_patches`
-   and `max_lod_depth` update from the visible leaves and reset to zero when the quadtree path
-   is inactive.
+   over it with patch-local `f64` floating-origin offsets; the distant base and focused terrain
+   share one `PlanetMaterial` palette/material block (`render/materials.rs` +
+   `render/shaders/common/material.glsl`), and cloud, ring, and atmospheric halo passes use the
+   same placement and shaders across the whole band. Telemetry `active_patches` and
+   `max_lod_depth` update from the visible leaves and reset to zero when the quadtree path is
+   inactive.
 4. **Pass 4 — HDR post-processing**: bright-pass extract from the scene target into Bloom A; a
    tier-controlled number (1–3) of ping-pong separable Gaussian blur iterations (A→B horizontal,
    B→A vertical); final ACES Filmic + bloom + vignette composite of scene and Bloom A onto the

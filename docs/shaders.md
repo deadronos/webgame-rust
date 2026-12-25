@@ -13,6 +13,7 @@ crates/galaxy-sim/src/render/shaders/
     header.glsl        # "#version 300 es" + "precision highp float;"
     noise.glsl         # hash21/noise2, hash31/noise3, seeded hashing, fbmCore
     color.glsl         # luminance weights + ACES Filmic tone mapping
+    material.glsl      # shared planet material uniforms, surface palette, emissives, ring shadows, lighting, atmospheric limb
   galaxy/              # galaxy stars and volumetric nebula sprites
   sky/                 # background sky dome and sky stars
   star/                # focused star photosphere and corona
@@ -26,19 +27,39 @@ Each `.glsl` material file contains only the stage-specific declarations and
 the composed sources; `render/mod.rs` pairs them into programs (the full-screen post
 passes reuse `SKY_DOME_VS`).
 
+## Shared planet materials
+
+Both `TERRAIN_FS` (focused quadtree surface) and `DISTANT_PLANET_FS` (distant or
+non-focused planets, plus gas giants at every distance) embed `common/material.glsl`
+verbatim after `common/noise.glsl`. Palette values and material parameters live once in
+`render/materials.rs` as `PlanetMaterial`; `render/mod.rs` uploads them with
+`PlanetMaterial::apply()` for both programs, and authored `PlanetDef` colors (ocean,
+atmosphere, sunset, accent, cloud) are preserved. The shared GLSL block owns
+`planetSurfaceColor`, `planetGasGiantColor`, `planetLavaEmission`,
+`planetCityLightsEmissive`, `planetBiolumEmissive`, `planetRingShadow`, and the common
+lighting/Fresnel/limb helpers. The two shader bodies differ only in how they sample
+geometry and LOD detail: near terrain uses exact elevation/biome and high-frequency
+micro noise, while the distant shader derives lower-frequency macro geology, clouds
+(the shared cloud pass), and feature masks from the unit direction. Do not hard-code
+archetype palette colors or redeclare material uniforms in either shader body; add
+new palette slots or feature parameters to `render/materials.rs`, the shared GLSL
+block, and the uniform-name consistency test together.
+
 ## Composition order
 
 `render/shaders.rs` builds each published shader constant with `concat!` and
 `include_str!`:
 
 1. `common/header.glsl` — `#version 300 es` is always the first line.
-2. Zero or one shared chunk (`common/noise.glsl`, `common/color.glsl`) when the
-   material needs it.
+2. Zero or one shared chunk (`common/noise.glsl`, `common/color.glsl`) and, for the
+   two planet surface shaders, `common/material.glsl`, when the material needs it.
 3. The material `.vert.glsl` or `.frag.glsl` body.
 
 Do not add `#version` or `precision` lines to material files or shared
 function chunks. The Rust unit tests in `render/shaders.rs` assert that every composed
-source has a single header and embeds each shared chunk at most once.
+source has a single header and embeds each shared chunk at most once; `render/materials.rs`
+tests that the material uniform names in GLSL exactly match what Rust uploads for both
+shaders.
 
 ## Editing an existing material
 
@@ -52,11 +73,14 @@ source has a single header and embeds each shared chunk at most once.
 - Keep the clock contract in `render/shaders.rs` in mind: `uTime` is periodic in both
   world and ornament shaders, so any time-varying noise offset must remain
   periodic to avoid wrap discontinuities.
-- Quality uniforms are authored to preserve full detail at `1.0`: `uTerrainDetail`
+- Quality and LOD uniforms are authored to preserve full detail at `1.0`: `uTerrainDetail`
   and `uSkyDetail` map `0..1` to `1..4` FBM octaves (`1.0` resolves to the existing
   4-octave count), `uTerrainBump` gates the finite-difference micro-normal block,
   `uPointClamp` caps galaxy/sky point sizes, and `uPointScale`/`uPointClamp` on
-  nebula sprites control billboard size/overdraw. See `docs/quality.md` for tiers.
+  nebula sprites control billboard size/overdraw. `uAlpha` on `TERRAIN_FS` is the separate
+  near/far patch crossfade supplied by `sim::lod`; the shared material palette/emissive/lighting
+  model in `common/material.glsl` is identical for both near and distant paths at every tier.
+  See `docs/quality.md` for tiers and `sim/lod.rs` for handoff weights.
 
 ## Adding a new shader material
 
