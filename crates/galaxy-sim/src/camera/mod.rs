@@ -4,7 +4,7 @@
 //! `sim::transform`, `sim::time`, `sim::bridge`, `content::scenes`) and produces a plain
 //! `sim::frame::RenderFrame`. It owns no WebGL state and never imports `render`.
 
-use glam::DVec3;
+use glam::{DMat3, DQuat, DVec3};
 
 use crate::content::scenes::CinematicScene;
 use crate::sim::bridge::{
@@ -39,6 +39,174 @@ pub enum CameraMode {
 struct SpeedSample {
     reference: (usize, usize),
     world_pos_au: DVec3,
+}
+
+/// Complete camera pose in the focused body's world-aligned frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LocalPose {
+    pub cam_rel_planet: DVec3,
+    pub cam_forward: DVec3,
+    pub cam_up: DVec3,
+    pub cam_right: DVec3,
+}
+
+impl LocalPose {
+    pub(super) fn radius(&self) -> f64 {
+        self.cam_rel_planet.length()
+    }
+
+    pub(super) fn direction(&self) -> DVec3 {
+        self.cam_rel_planet.normalize_or_zero()
+    }
+}
+
+/// Local north / toward-center tangent frame for a radial direction.
+pub(super) fn spherical_frame(dir: DVec3) -> (DVec3, DVec3) {
+    let world_up = DVec3::Y;
+    let east = world_up.cross(dir).normalize_or_zero();
+    let north = if east.length_squared() < 1e-6 {
+        DVec3::X
+    } else {
+        dir.cross(east).normalize()
+    };
+    (north, -dir)
+}
+
+/// Pure spherical-orbit pose builder shared by manual flight, warp, and cinematics.
+pub(super) fn spherical_pose(dir: DVec3, radius: f64, horizon_pitch: f64, roll: f64) -> LocalPose {
+    let mut dir = dir.normalize_or_zero();
+    if dir.length_squared() < 0.5 {
+        dir = DVec3::Z;
+    }
+    let (north, to_center) = spherical_frame(dir);
+    let forward =
+        (to_center * horizon_pitch.cos() + north * horizon_pitch.sin()).normalize_or_zero();
+    let up_base = if horizon_pitch > 0.2 {
+        let blend = smoothstep(0.2, 0.85, horizon_pitch);
+        (north * (1.0 - blend) + dir * blend).normalize_or_zero()
+    } else {
+        north
+    };
+    let right_base = forward.cross(up_base).normalize_or_zero();
+    let up_ortho = right_base.cross(forward).normalize_or_zero();
+    let cam_up = (up_ortho * roll.cos() + right_base * roll.sin()).normalize_or_zero();
+    let cam_right = forward.cross(cam_up).normalize_or_zero();
+    LocalPose {
+        cam_rel_planet: dir * radius,
+        cam_forward: forward,
+        cam_up,
+        cam_right,
+    }
+}
+
+/// Recover the spherical horizon pitch implied by a camera forward vector.
+/// Used by manual takeover as the target manual horizon angle; the actual orientation
+/// handoff is blended from the captured basis, so no snap can occur.
+pub(super) fn decompose_horizon_pitch(dir: DVec3, forward: DVec3) -> f64 {
+    let mut dir = dir.normalize_or_zero();
+    if dir.length_squared() < 0.5 {
+        dir = DVec3::Z;
+    }
+    let (north, to_center) = spherical_frame(dir);
+    let horizon_pitch = forward.dot(north).atan2(forward.dot(to_center));
+    if horizon_pitch.is_finite() {
+        horizon_pitch.clamp(-0.15, 1.48)
+    } else {
+        0.0
+    }
+}
+
+fn slerp_direction(a: DVec3, b: DVec3, alpha: f64) -> DVec3 {
+    let a = a.normalize_or_zero();
+    let b = b.normalize_or_zero();
+    if a.length_squared() < 0.5 {
+        return b;
+    }
+    if b.length_squared() < 0.5 {
+        return a;
+    }
+    let dot = a.dot(b).clamp(-1.0, 1.0);
+    if dot > 0.9995 {
+        return (a + (b - a) * alpha).normalize_or_zero();
+    }
+    let (axis, theta) = if dot < -0.9995 {
+        let reference = if a.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+        (a.cross(reference).normalize_or_zero(), std::f64::consts::PI)
+    } else {
+        ((b - a * dot).normalize_or_zero(), dot.acos())
+    };
+    if axis.length_squared() < 0.5 {
+        return a;
+    }
+    let angle = theta * alpha;
+    (a * angle.cos() + axis * angle.sin()).normalize_or_zero()
+}
+
+/// Blend two local camera poses in spherical/log-radius space with optional altitude arc.
+///
+/// `progress` is the linear `[0, 1]` time fraction; direction and orientation use smoothstep
+/// easing. When `arc_peak_alt_radii` is `Some`, the radius follows two smoothstep legs through
+/// `max(endpoint_alt, peak_alt)` at the midpoint (zero radial velocity at both ends and at the
+/// apex, never overshooting the peak), so cross-body focus switches happen high in the galaxy
+/// pass rather than cutting through planet terrain.
+pub(super) fn interpolate_pose(
+    a: LocalPose,
+    b: LocalPose,
+    progress: f64,
+    arc_peak_alt_radii: Option<f64>,
+) -> LocalPose {
+    if progress <= 0.0 {
+        return a;
+    }
+    if progress >= 1.0 {
+        return b;
+    }
+    let eased = smoothstep(0.0, 1.0, progress);
+    let ra = a.radius().max(1e-9);
+    let rb = b.radius().max(1e-9);
+    let la = ra.ln();
+    let lb = rb.ln();
+    let log_r = if let Some(peak_alt) = arc_peak_alt_radii {
+        let peak_log = la.max(lb).max((1.0 + peak_alt.max(0.0)).ln());
+        if progress < 0.5 {
+            let u = smoothstep(0.0, 1.0, progress * 2.0);
+            la + (peak_log - la) * u
+        } else {
+            let u = smoothstep(0.0, 1.0, (progress - 0.5) * 2.0);
+            peak_log + (lb - peak_log) * u
+        }
+    } else {
+        la + (lb - la) * eased
+    };
+    let dir = slerp_direction(a.direction(), b.direction(), eased);
+    // Interpolate the full orientation basis as a unit quaternion so large (near-antipodal)
+    // handoffs, such as a banked ringed flyover entering manual authority, never flip or spin
+    // through a degenerate forward/up cross product.
+    let qa = DQuat::from_mat3(&DMat3::from_cols(a.cam_right, a.cam_up, -a.cam_forward));
+    let qb = DQuat::from_mat3(&DMat3::from_cols(b.cam_right, b.cam_up, -b.cam_forward));
+    let q = qa.slerp(qb, eased).normalize();
+    let mut right = (q * DVec3::X).normalize_or_zero();
+    let mut up = (q * DVec3::Y).normalize_or_zero();
+    let mut forward = (-(q * DVec3::Z)).normalize_or_zero();
+    if forward.length_squared() < 0.5 || up.length_squared() < 0.5 || right.length_squared() < 0.5 {
+        forward = a.cam_forward;
+        up = a.cam_up;
+        right = forward.cross(up).normalize_or_zero();
+    }
+    LocalPose {
+        cam_rel_planet: dir * log_r.exp(),
+        cam_forward: forward,
+        cam_up: up,
+        cam_right: right,
+    }
+}
+
+/// Short deterministic blend used when manual flight takes over from a cinematic/warp pose.
+#[derive(Clone, Copy, Debug)]
+struct ManualBlend {
+    from: LocalPose,
+    elapsed: f64,
+    duration: f64,
 }
 
 /// Multi-scale `f64` camera controller + cinematic flyover director.
@@ -96,6 +264,8 @@ pub struct CameraController {
     /// independent of pause and time scale; camera pose is sampled deterministically from it.
     pub cinematic_time: f64,
     cinematic_caption: String,
+    cinematic_entry: Option<director::CinematicEntry>,
+    manual_blend: Option<ManualBlend>,
     camera_speed_km_s: f64,
     last_speed_sample: Option<SpeedSample>,
 }
@@ -131,11 +301,15 @@ impl CameraController {
             warp: None,
             cinematic_scene: CinematicScene::DEFAULT,
             cinematic_time: 0.0,
-            cinematic_caption: "Sweeping across the 4-arm Spiral Galaxy".to_string(),
+            cinematic_caption: CinematicScene::DEFAULT.label().to_string(),
+            cinematic_entry: None,
+            manual_blend: None,
             camera_speed_km_s: 0.0,
             last_speed_sample: None,
         };
-        ctrl.start_cinematic(CinematicScene::DEFAULT);
+        // Start exactly on the deterministic Grand Odyssey opening pose (no synthetic entry blend
+        // is needed on a fresh controller).
+        ctrl.set_cinematic_pose(director::grand_odyssey_start_pose());
         ctrl
     }
     /// Deterministic stepping entrypoint used by the engine, tests and replays.
@@ -226,33 +400,28 @@ impl CameraController {
         });
     }
     fn apply_spherical_pose(&mut self, dir: DVec3, radius: f64, horizon_pitch: f64, roll: f64) {
-        self.cam_rel_planet = dir * radius;
-        let to_center = -dir;
-
-        let world_up = DVec3::Y;
-        let east = world_up.cross(dir).normalize_or_zero();
-        let north = if east.length_squared() < 1e-6 {
-            DVec3::X
-        } else {
-            dir.cross(east).normalize()
-        };
-
-        // Tilt camera smoothly from looking down at planet center (`horizon_pitch = 0`)
-        // to gazing straight along the curved horizon (`horizon_pitch = ~1.25`)!
-        let forward = (to_center * horizon_pitch.cos() + north * horizon_pitch.sin()).normalize();
-        let up_base = if horizon_pitch > 0.2 {
-            // Near surface, align camera "up" with local radial planet zenith
-            let blend = smoothstep(0.2, 0.85, horizon_pitch);
-            (north * (1.0 - blend) + dir * blend).normalize()
-        } else {
-            north
-        };
-        let right_base = forward.cross(up_base).normalize();
-        let up_ortho = right_base.cross(forward).normalize();
-
-        self.cam_up = (up_ortho * roll.cos() + right_base * roll.sin()).normalize();
-        self.cam_right = forward.cross(self.cam_up).normalize();
-        self.cam_forward = forward;
+        let pose = spherical_pose(dir, radius, horizon_pitch, roll);
+        self.set_pose_fields(pose);
+    }
+    pub(super) fn capture_pose(&self) -> LocalPose {
+        LocalPose {
+            cam_rel_planet: self.cam_rel_planet,
+            cam_forward: self.cam_forward,
+            cam_up: self.cam_up,
+            cam_right: self.cam_right,
+        }
+    }
+    pub(super) fn set_pose_fields(&mut self, pose: LocalPose) {
+        self.cam_rel_planet = pose.cam_rel_planet;
+        self.cam_forward = pose.cam_forward;
+        self.cam_up = pose.cam_up;
+        self.cam_right = pose.cam_right;
+    }
+    pub(super) fn set_cinematic_pose(&mut self, pose: LocalPose) {
+        self.set_pose_fields(pose);
+        let alt = scale::clamp_alt_radii((pose.radius() - 1.0).max(0.0));
+        self.alt_radii = alt;
+        self.target_alt_radii = alt;
     }
     pub fn build_render_frame(&self, width: i32, height: i32) -> RenderFrame {
         RenderFrame {

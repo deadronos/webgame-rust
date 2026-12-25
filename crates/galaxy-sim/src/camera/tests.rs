@@ -47,6 +47,7 @@ fn manual_camera(system_index: usize, planet_index: usize, alt_radii: f64) -> Ca
     c.sim_time = 0.0;
     c.real_time = 0.0;
     c.visual_time = 0.0;
+    c.manual_blend = None;
     set_altitude(&mut c, alt_radii);
     c
 }
@@ -72,7 +73,7 @@ fn new_camera_starts_in_grand_odyssey_cinematic() {
     assert_eq!(c.cinematic_scene, CinematicScene::GrandOdyssey);
     assert_eq!(c.system_index, 0);
     assert_eq!(c.planet_index, 1);
-    assert!((c.alt_radii - scale::GRAND_ODYSSEY_START_ALT_RADII).abs() < 1e-9);
+    assert!((c.alt_radii - scale::GRAND_ODYSSEY_GALAXY_HIGH_ALT_RADII).abs() < 1e-9);
     assert!(c.target_alt_radii > 30_000.0);
     assert_eq!(c.cinematic_caption, CinematicScene::GrandOdyssey.label());
     assert!(c.warp.is_none());
@@ -86,6 +87,7 @@ fn new_camera_starts_in_grand_odyssey_cinematic() {
 
 #[test]
 fn start_cinematic_selects_scene_targets() {
+    let universe = test_universe();
     let expected = [
         (CinematicScene::GrandOdyssey, 0usize, 1usize),
         (CinematicScene::AureliaCanyon, 0, 1),
@@ -97,15 +99,18 @@ fn start_cinematic_selects_scene_targets() {
     ];
     for (scene, system, planet) in expected {
         let mut c = CameraController::new();
-        c.start_cinematic(scene);
+        c.start_cinematic(scene, universe);
         assert_eq!(c.mode, CameraMode::Cinematic);
         assert_eq!(c.cinematic_scene, scene);
-        assert_eq!(c.system_index, system);
-        assert_eq!(c.planet_index, planet);
         assert_eq!(c.cinematic_caption, scene.label());
         assert!(c.cinematic_time.abs() < 1e-12);
         assert!(c.warp.is_none());
         assert!(c.visual_time.abs() < 1e-12);
+        // Entry blends from the current pose and settles on the scene's target body.
+        c.sample_cinematic_at(8.0, universe);
+        assert_eq!(c.system_index, system, "scene {scene:?}");
+        assert_eq!(c.planet_index, planet, "scene {scene:?}");
+        assert!(!c.cinematic_caption.is_empty());
     }
 }
 
@@ -427,8 +432,7 @@ fn warp_transitions_through_midpoint_and_finishes_in_manual() {
 fn cinematic_scenes_render_valid_poses_and_respect_clearance() {
     let universe = test_universe();
     let scenes = [
-        (CinematicScene::GrandOdyssey, 0usize, 1usize, false),
-        (CinematicScene::AureliaCanyon, 0, 1, true),
+        (CinematicScene::AureliaCanyon, 0usize, 1usize, true),
         (CinematicScene::BorealisRings, 0, 3, true),
         (CinematicScene::PyrosMagma, 0, 0, true),
         (CinematicScene::TitanisMoonrise, 0, 5, true),
@@ -437,15 +441,18 @@ fn cinematic_scenes_render_valid_poses_and_respect_clearance() {
     ];
     for (scene, system_index, planet_index, low_altitude) in scenes {
         let mut c = CameraController::new();
-        c.start_cinematic(scene);
-        for _ in 0..24 {
+        c.start_cinematic(scene, universe);
+        for step in 0..100 {
             c.step(0.05, universe);
             assert!(c.cam_rel_planet.is_finite());
             assert_camera_basis(&c);
             assert_eq!(c.mode, CameraMode::Cinematic);
-            assert_eq!(c.system_index, system_index);
-            assert_eq!(c.planet_index, planet_index);
             assert!(!c.cinematic_caption.is_empty());
+            // Once the entry transition finishes, the scene must stay on its target body.
+            if step >= 90 {
+                assert_eq!(c.system_index, system_index, "scene {scene:?}");
+                assert_eq!(c.planet_index, planet_index, "scene {scene:?}");
+            }
         }
         let radius = c.cam_rel_planet.length();
         let dir = c.cam_rel_planet / radius;
@@ -474,9 +481,9 @@ fn titanis_moonrise_camera_and_orbit_clear_hyperion_visual_sphere() {
     let titanis_visual = scale::planet_visual_radius_au(titanis.radius_km);
 
     let mut c = CameraController::new();
-    c.start_cinematic(CinematicScene::TitanisMoonrise);
+    c.start_cinematic(CinematicScene::TitanisMoonrise, universe);
     for step in 0..40 {
-        c.step(0.05, universe);
+        c.sample_cinematic_at(5.0 + step as f64 * 0.05, universe);
         let physical_positions = system.body_positions_au(c.sim_time);
         let physical_separation = (physical_positions[5] - physical_positions[4]).length();
         assert!(
@@ -525,7 +532,7 @@ fn grand_odyssey_visits_all_chapters() {
         (80.0, 0, 0, "Pyros IV"),
         (100.0, 0, 5, "Titanis"),
         (120.0, 1, 0, "Vespera II"),
-        (125.5, 1, 0, "Vespera II"),
+        (125.5, 0, 1, "Grand Odyssey"),
     ];
     for (time, system_index, planet_index, caption_fragment) in chapters {
         c.sample_cinematic_at(time, universe);
@@ -1221,4 +1228,614 @@ fn velocity_remains_continuous_across_wrap_and_pause_zero_dt() {
         crossing.camera_speed_km_s,
         baseline_speed
     );
+}
+
+fn angle_between(a: DVec3, b: DVec3) -> f64 {
+    a.normalize_or_zero()
+        .dot(b.normalize_or_zero())
+        .clamp(-1.0, 1.0)
+        .acos()
+}
+
+fn frustum_half_extents(c: &CameraController, aspect: f64) -> (f64, f64) {
+    let tan_y = (c.fov_y_rad * 0.5).tan();
+    (tan_y * aspect, tan_y)
+}
+
+fn direction_in_frustum(c: &CameraController, direction: DVec3, aspect: f64) -> bool {
+    let dir = direction.normalize_or_zero();
+    if dir.length_squared() < 0.5 {
+        return false;
+    }
+    let z = dir.dot(c.cam_forward);
+    if z <= 0.0 {
+        return false;
+    }
+    let (tan_x, tan_y) = frustum_half_extents(c, aspect);
+    let x = dir.dot(c.cam_right);
+    let y = dir.dot(c.cam_up);
+    x.abs() <= z * tan_x && y.abs() <= z * tan_y
+}
+
+fn local_ground_radius(c: &CameraController, universe: &GalaxyUniverse) -> f64 {
+    let planet = &universe.systems[c.system_index].planets[c.planet_index];
+    let dir = c.cam_rel_planet.normalize_or_zero();
+    let rot = planet_rotation_mat3_d(planet, c.sim_time);
+    surface_radius_norm(planet, rot.transpose() * dir)
+}
+
+fn visible_ring_samples(
+    c: &CameraController,
+    universe: &GalaxyUniverse,
+    system_index: usize,
+    planet_index: usize,
+    aspect: f64,
+) -> usize {
+    let planet = &universe.systems[system_index].planets[planet_index];
+    if !planet.has_rings {
+        return 0;
+    }
+    let rot = planet_rotation_mat3_d(planet, c.sim_time);
+    let inner = planet.ring_inner as f64;
+    let outer = planet.ring_outer as f64;
+    let samples = 192usize;
+    let mut visible = 0usize;
+    for i in 0..samples {
+        let theta = std::f64::consts::TAU * (i as f64) / (samples as f64);
+        for frac in [0.12, 0.42, 0.72, 0.95] {
+            let radius = inner + (outer - inner) * frac;
+            let world_point = rot * DVec3::new(radius * theta.cos(), 0.0, radius * theta.sin());
+            let to_point = world_point - c.cam_rel_planet;
+            if direction_in_frustum(c, to_point, aspect) {
+                visible += 1;
+            }
+        }
+    }
+    visible
+}
+
+#[test]
+fn grand_odyssey_timeline_stays_continuous_clearance_safe_and_loops() {
+    let universe = test_universe();
+    let mut c = CameraController::new();
+    let cycle = scale::GRAND_ODYSSEY_CYCLE_SECONDS;
+
+    // Exact loop closure: t = cycle is the same pose/body/caption as t = 0.
+    c.sample_cinematic_at(0.0, universe);
+    let start_pose = c.capture_pose();
+    let start_body = (c.system_index, c.planet_index);
+    let start_caption = c.cinematic_caption.clone();
+    c.sample_cinematic_at(cycle, universe);
+    assert_eq!((c.system_index, c.planet_index), start_body);
+    assert_eq!(c.cinematic_caption, start_caption);
+    assert!((c.cam_rel_planet - start_pose.cam_rel_planet).length() < 1e-9);
+    assert!(angle_between(c.cam_forward, start_pose.cam_forward) < 1e-9);
+    assert!(angle_between(c.cam_up, start_pose.cam_up) < 1e-9);
+
+    // Sample the full cycle plus the wrap at fixed dt and bound every step.
+    let dt = 1.0 / 60.0;
+    let steps = (cycle / dt).ceil() as usize;
+    c.sample_cinematic_at(0.0, universe);
+    let mut prev = c.capture_pose();
+    let mut prev_body = (c.system_index, c.planet_index);
+    let mut max_angle = 0.0_f64;
+    let mut max_log_alt_delta = 0.0_f64;
+    let mut max_orientation = 0.0_f64;
+    let mut max_surface_distance = 0.0_f64;
+    let mut max_log_time = 0.0_f64;
+    let mut max_angle_time = 0.0_f64;
+    let mut max_orientation_time = 0.0_f64;
+    let mut min_clearance = f64::INFINITY;
+    let mut body_switches = 0usize;
+    for step in 1..=steps {
+        let time = step as f64 * dt;
+        c.sample_cinematic_at(time, universe);
+        let cur = c.capture_pose();
+        assert!(cur.cam_rel_planet.is_finite());
+        assert!(
+            cur.radius() <= 1.0 + scale::MAX_ALT_RADII + 1e-6,
+            "step {step}: radius {} exceeded the shared max altitude",
+            cur.radius()
+        );
+        assert_camera_basis(&c);
+        let dir_angle = angle_between(prev.cam_rel_planet, cur.cam_rel_planet);
+        let log_alt_delta = ((cur.radius().max(1e-9)).ln() - (prev.radius().max(1e-9)).ln()).abs();
+        let orientation = angle_between(prev.cam_forward, cur.cam_forward)
+            .max(angle_between(prev.cam_up, cur.cam_up));
+        if dir_angle > max_angle {
+            max_angle = dir_angle;
+            max_angle_time = time;
+        }
+        if log_alt_delta > max_log_alt_delta {
+            max_log_alt_delta = log_alt_delta;
+            max_log_time = time;
+        }
+        if orientation > max_orientation {
+            max_orientation = orientation;
+            max_orientation_time = time;
+        }
+        let ground = local_ground_radius(&c, universe);
+        let clearance = cur.radius() - ground;
+        min_clearance = min_clearance.min(clearance);
+        assert!(
+            clearance > 0.0018,
+            "step {step} t={time:.3}: terrain penetration clearance={clearance}"
+        );
+        if cur.radius() < 1.05 && prev.radius() < 1.05 {
+            max_surface_distance =
+                max_surface_distance.max((cur.cam_rel_planet - prev.cam_rel_planet).length());
+        }
+        if (c.system_index, c.planet_index) != prev_body {
+            body_switches += 1;
+            // Body switches occur high in the transfer arc, never in the terrain frame.
+            assert!(
+                cur.radius() > 100.0,
+                "body switch should happen in the transfer arc, radius={}",
+                cur.radius()
+            );
+        }
+        prev = cur;
+        prev_body = (c.system_index, c.planet_index);
+    }
+    // Loop boundary is included in the final step (step == steps wraps to t == cycle).
+    assert_eq!(prev_body, start_body);
+    assert!(
+        (prev.cam_rel_planet - start_pose.cam_rel_planet).length() < 1e-6,
+        "loop should return to the exact opening pose"
+    );
+    assert!(
+        body_switches >= 5,
+        "expected 4 chapter transfers plus loop transfer, saw {body_switches}"
+    );
+    assert!(
+        max_angle < 0.12,
+        "per-step direction angular change too large: {max_angle}"
+    );
+    assert!(
+        max_log_alt_delta < 0.09,
+        "per-step log-altitude change too large: {max_log_alt_delta} at t={max_log_time} (angle max {max_angle} at {max_angle_time}, orient max {max_orientation} at {max_orientation_time})"
+    );
+    assert!(
+        max_orientation < 0.10,
+        "per-step orientation change too large: {max_orientation} at {max_orientation_time}"
+    );
+    assert!(
+        max_surface_distance < 0.02,
+        "surface per-step position jump too large: {max_surface_distance}"
+    );
+    assert!(
+        min_clearance > 0.0018,
+        "minimum terrain clearance {min_clearance}"
+    );
+
+    // Every internal segment transition is locally continuous around its midpoint switch.
+    let transition_midpoints = [
+        (director::GO_AURELIA_FLYOVER_END + director::GO_BOREALIS_START) * 0.5,
+        (director::GO_BOREALIS_END + director::GO_PYROS_START) * 0.5,
+        (director::GO_PYROS_END + director::GO_TITANIS_START) * 0.5,
+        (director::GO_TITANIS_END + director::GO_VESPERA_START) * 0.5,
+        (director::GO_LOOP_START + cycle) * 0.5,
+    ];
+    for mid in transition_midpoints {
+        c.sample_cinematic_at(mid - 1e-5, universe);
+        let before = c.capture_pose();
+        c.sample_cinematic_at(mid + 1e-5, universe);
+        let after = c.capture_pose();
+        assert_camera_basis(&c);
+        assert!(angle_between(before.cam_rel_planet, after.cam_rel_planet) < 1e-3);
+        assert!(
+            (before.radius().ln() - after.radius().ln()).abs() < 1e-3,
+            "radius jump at transition midpoint {mid}"
+        );
+        assert!(angle_between(before.cam_forward, after.cam_forward) < 1e-3);
+        assert!(angle_between(before.cam_up, after.cam_up) < 1e-3);
+    }
+}
+
+#[test]
+fn grand_odyssey_timeline_is_deterministic_across_frame_rates_and_substeps() {
+    let universe = test_universe();
+    let boundaries = [
+        (48.0, 56.0),
+        (68.0, 76.0),
+        (86.0, 94.0),
+        (104.0, 112.0),
+        (117.0, 127.0),
+    ];
+    for (start, end) in boundaries {
+        let mut fine = CameraController::new();
+        let mut coarse = CameraController::new();
+        fine.sample_cinematic_at(start, universe);
+        coarse.sample_cinematic_at(start, universe);
+        let fine_dt = 1.0 / 120.0;
+        let coarse_dt = 1.0 / 30.0;
+        let elapsed = end - start;
+        let fine_steps = (elapsed / fine_dt).round() as usize;
+        let coarse_steps = (elapsed / coarse_dt).round() as usize;
+        for _ in 0..fine_steps {
+            fine.step(fine_dt, universe);
+        }
+        for _ in 0..coarse_steps {
+            coarse.step(coarse_dt, universe);
+        }
+        assert!(
+            (fine.cinematic_time - coarse.cinematic_time).abs() < 1e-9,
+            "director clocks diverged"
+        );
+        assert_eq!(fine.system_index, coarse.system_index);
+        assert_eq!(fine.planet_index, coarse.planet_index);
+        assert!(
+            (fine.cam_rel_planet - coarse.cam_rel_planet).length() < 1e-5,
+            "position diverged at [{start}, {end}]: fine={:?} coarse={:?}",
+            fine.cam_rel_planet,
+            coarse.cam_rel_planet
+        );
+        assert!(angle_between(fine.cam_forward, coarse.cam_forward) < 1e-5);
+        assert!(angle_between(fine.cam_up, coarse.cam_up) < 1e-5);
+    }
+}
+
+#[test]
+fn scene_entry_blends_from_current_pose_without_jumping_or_clipping() {
+    let universe = test_universe();
+    let cases = [
+        (CinematicScene::AureliaCanyon, 0usize, 1usize),
+        (CinematicScene::BorealisRings, 0, 3),
+        (CinematicScene::TitanisMoonrise, 0, 5),
+        (CinematicScene::VesperaBiolum, 1, 0),
+        (CinematicScene::GalaxyPanorama, 0, 1),
+    ];
+    for (scene, target_system, target_planet) in cases {
+        // Start from a manual surface/close-orbit pose on a different body.
+        let mut c = manual_camera(0, 2, 0.09);
+        c.sim_time = 17.0;
+        set_altitude(&mut c, 0.09);
+        let before = c.capture_pose();
+        c.start_cinematic(scene, universe);
+        assert_eq!(c.mode, CameraMode::Cinematic);
+        assert_eq!(c.cinematic_scene, scene);
+        // Immediate takeover must not mutate the rendered pose.
+        assert!((c.cam_rel_planet - before.cam_rel_planet).length() < 1e-12);
+        assert!((c.cam_forward - before.cam_forward).length() < 1e-12);
+        assert!((c.cam_up - before.cam_up).length() < 1e-12);
+        assert!((c.cam_right - before.cam_right).length() < 1e-12);
+
+        let dt = 1.0 / 60.0;
+        let mut prev = c.capture_pose();
+        let mut max_angle = 0.0_f64;
+        let mut max_log_alt = 0.0_f64;
+        let mut max_orientation = 0.0_f64;
+        let mut settled = false;
+        for step in 0..360 {
+            c.step(dt, universe);
+            let cur = c.capture_pose();
+            assert_camera_basis(&c);
+            assert!(cur.cam_rel_planet.is_finite());
+            max_angle = max_angle.max(angle_between(prev.cam_rel_planet, cur.cam_rel_planet));
+            max_log_alt =
+                max_log_alt.max((cur.radius().max(1e-9).ln() - prev.radius().max(1e-9).ln()).abs());
+            max_orientation = max_orientation.max(
+                angle_between(prev.cam_forward, cur.cam_forward)
+                    .max(angle_between(prev.cam_up, cur.cam_up)),
+            );
+            let ground = local_ground_radius(&c, universe);
+            assert!(
+                cur.radius() > ground + 0.0018,
+                "scene {scene:?} step {step} clipped terrain: radius={} ground={ground}",
+                cur.radius()
+            );
+            if step == 0 {
+                // First frame must ease out of the captured pose, not jump to scene start.
+                assert!(angle_between(prev.cam_forward, cur.cam_forward) < 0.02);
+                assert!(
+                    (cur.radius().ln() - prev.radius().ln()).abs() < 0.02,
+                    "first-frame radius jump {} -> {}",
+                    prev.radius(),
+                    cur.radius()
+                );
+            }
+            if step >= 300 {
+                if (c.system_index, c.planet_index) == (target_system, target_planet) {
+                    settled = true;
+                }
+                assert_eq!(c.system_index, target_system, "scene {scene:?}");
+                assert_eq!(c.planet_index, target_planet, "scene {scene:?}");
+            }
+            prev = cur;
+        }
+        assert!(settled, "scene {scene:?} did not settle on target body");
+        assert!(
+            max_angle < 0.12,
+            "scene {scene:?} per-step direction change {max_angle}"
+        );
+        assert!(
+            max_log_alt < 0.11,
+            "scene {scene:?} per-step log-altitude change {max_log_alt}"
+        );
+        assert!(
+            max_orientation < 0.15,
+            "scene {scene:?} per-step orientation change {max_orientation}"
+        );
+    }
+}
+
+#[test]
+fn cinematic_scene_switch_from_manual_and_from_cinematic_is_seamless() {
+    let universe = test_universe();
+    let dt = 1.0 / 60.0;
+
+    // Manual -> cinematic on the same body.
+    let mut c = manual_camera(0, 1, 0.020);
+    set_altitude(&mut c, 0.020);
+    let before = c.capture_pose();
+    c.start_cinematic(CinematicScene::AureliaCanyon, universe);
+    assert!((c.cam_rel_planet - before.cam_rel_planet).length() < 1e-12);
+    c.step(dt, universe);
+    assert!(angle_between(before.cam_forward, c.cam_forward) < 0.03);
+    assert!((c.cam_rel_planet - before.cam_rel_planet).length() < 0.01);
+    for _ in 0..360 {
+        c.step(dt, universe);
+    }
+    assert_eq!(c.mode, CameraMode::Cinematic);
+    assert_eq!(c.cinematic_scene, CinematicScene::AureliaCanyon);
+
+    // Mid-cinematic shortcut switch between different bodies.
+    let mut d = CameraController::new();
+    d.sample_cinematic_at(40.0, universe);
+    let before = d.capture_pose();
+    d.start_cinematic(CinematicScene::BorealisRings, universe);
+    assert_eq!(d.cinematic_scene, CinematicScene::BorealisRings);
+    assert!((d.cam_rel_planet - before.cam_rel_planet).length() < 1e-12);
+    assert!((d.cam_forward - before.cam_forward).length() < 1e-12);
+    let mut prev = d.capture_pose();
+    for step in 0..300 {
+        d.step(dt, universe);
+        let cur = d.capture_pose();
+        assert_camera_basis(&d);
+        let angle = angle_between(prev.cam_rel_planet, cur.cam_rel_planet);
+        let log_alt = (cur.radius().max(1e-9).ln() - prev.radius().max(1e-9).ln()).abs();
+        let orientation = angle_between(prev.cam_forward, cur.cam_forward)
+            .max(angle_between(prev.cam_up, cur.cam_up));
+        if step == 0 {
+            assert!(orientation < 0.02);
+            assert!(log_alt < 0.02);
+        }
+        assert!(angle < 0.12, "step {step} direction jump {angle}");
+        assert!(log_alt < 0.11, "step {step} log-alt jump {log_alt}");
+        assert!(
+            orientation < 0.15,
+            "step {step} orientation jump {orientation}"
+        );
+        let ground = local_ground_radius(&d, universe);
+        assert!(cur.radius() > ground + 0.0018);
+        prev = cur;
+    }
+    assert_eq!((d.system_index, d.planet_index), (0, 3));
+    assert_eq!(d.cinematic_scene, CinematicScene::BorealisRings);
+}
+
+#[test]
+fn manual_takeover_preserves_pose_and_orientation_without_snapping() {
+    let universe = test_universe();
+    let cases = [
+        (CinematicScene::GrandOdyssey, 40.0f64, 0usize, 1usize),
+        (CinematicScene::BorealisRings, 6.0, 0, 3),
+        (CinematicScene::TitanisMoonrise, 6.0, 0, 5),
+        (CinematicScene::VesperaBiolum, 6.0, 1, 0),
+    ];
+    let dt = 1.0 / 60.0;
+    for (scene, sample_time, system_index, planet_index) in cases {
+        let mut c = CameraController::new();
+        c.start_cinematic(scene, universe);
+        c.sample_cinematic_at(sample_time, universe);
+        assert_eq!(
+            (c.system_index, c.planet_index),
+            (system_index, planet_index)
+        );
+        let captured = c.capture_pose();
+        c.take_manual_control();
+        assert_eq!(c.mode, CameraMode::Manual);
+        // Takeover itself must not mutate any rendered pose field.
+        assert!((c.cam_rel_planet - captured.cam_rel_planet).length() < 1e-12);
+        assert!((c.cam_forward - captured.cam_forward).length() < 1e-12);
+        assert!((c.cam_up - captured.cam_up).length() < 1e-12);
+        assert!((c.cam_right - captured.cam_right).length() < 1e-12);
+
+        let mut prev = c.capture_pose();
+        let mut max_orientation = 0.0_f64;
+        let mut max_orientation_step = 0usize;
+        let mut max_angle = 0.0_f64;
+        for step in 0..90 {
+            c.step(dt, universe);
+            let cur = c.capture_pose();
+            assert_camera_basis(&c);
+            let fa = angle_between(prev.cam_forward, cur.cam_forward);
+            let ua = angle_between(prev.cam_up, cur.cam_up);
+            let orientation = fa.max(ua);
+            if orientation > max_orientation {
+                max_orientation = orientation;
+                max_orientation_step = step;
+            }
+            let angle = angle_between(prev.cam_rel_planet, cur.cam_rel_planet);
+            if step == 0 {
+                assert!(
+                    orientation < 0.02,
+                    "manual takeover snapped orientation: {orientation}"
+                );
+                assert!(angle < 0.01, "manual takeover snapped position: {angle}");
+            }
+            max_orientation = max_orientation.max(orientation);
+            max_angle = max_angle.max(angle);
+            let ground = local_ground_radius(&c, universe);
+            assert!(
+                cur.radius() > ground + 0.0018,
+                "manual takeover clipped terrain at step {step}"
+            );
+            prev = cur;
+        }
+        assert!(
+            max_orientation < 0.10,
+            "scene {scene:?} takeover orientation step {max_orientation} at step {max_orientation_step} (horizon {} target_h {} roll {})",
+            c.horizon_pitch,
+            c.target_horizon_pitch,
+            c.roll
+        );
+        assert!(
+            max_angle < 0.03,
+            "scene {scene:?} takeover position step {max_angle}"
+        );
+        // After the handoff blend, manual controls immediately govern the camera.
+        let yaw_before = c.yaw;
+        c.on_pointer_drag(80.0, 0.0, false);
+        for _ in 0..30 {
+            c.step(dt, universe);
+        }
+        assert!((c.yaw - yaw_before).abs() > 1e-3);
+    }
+}
+
+#[test]
+fn ringed_scenes_keep_planetary_rings_in_frame() {
+    let universe = test_universe();
+    let aspect = 16.0 / 9.0;
+    let mut c = CameraController::new();
+    c.start_cinematic(CinematicScene::BorealisRings, universe);
+    // Sample steady flyover after the entry blend.
+    for step in 0..120 {
+        c.sample_cinematic_at(6.0 + step as f64 * 0.1, universe);
+        assert_eq!((c.system_index, c.planet_index), (0, 3));
+        let visible = visible_ring_samples(&c, universe, 0, 3, aspect);
+        assert!(
+            visible >= 24,
+            "BorealisRings step {step}: only {visible} ring samples fell inside the frustum"
+        );
+    }
+    // Grand Odyssey Borealis chapter and its transfer endpoints.
+    let mut odyssey = CameraController::new();
+    for t in [54.5, 55.0, 58.0, 62.0, 66.0, 69.0, 69.5] {
+        odyssey.sample_cinematic_at(t, universe);
+        if (55.0..=69.0).contains(&t) {
+            assert_eq!((odyssey.system_index, odyssey.planet_index), (0, 3));
+            let visible = visible_ring_samples(&odyssey, universe, 0, 3, aspect);
+            assert!(
+                visible >= 24,
+                "GrandOdyssey t={t}: only {visible} ring samples in frustum"
+            );
+        }
+    }
+}
+
+#[test]
+fn moonrise_scenes_keep_hyperion_in_frame() {
+    let universe = test_universe();
+    let system = &universe.systems[0];
+    let aspect = 16.0 / 9.0;
+    let check_framed = |c: &CameraController, label: &str| {
+        let visual_positions = scale::visual_body_positions_au(system, c.sim_time);
+        let sample = ScaleSample::derive(
+            system.planets[5].radius_km,
+            visual_positions[5],
+            system.galaxy_pos_ly,
+            c.cam_rel_planet,
+        );
+        let to_hyperion = visual_positions[4] - sample.cam_pos_au;
+        let dir = to_hyperion.normalize_or_zero();
+        let forward_dot = c.cam_forward.dot(dir);
+        assert!(
+            forward_dot > 0.75,
+            "{label}: Hyperion should be near screen center, forward dot {forward_dot}"
+        );
+        assert!(
+            direction_in_frustum(c, dir, aspect),
+            "{label}: Hyperion center left the camera frustum"
+        );
+        // At least one limb/sky point of the ringed giant also stays in frame.
+        assert!(
+            direction_in_frustum(
+                c,
+                (visual_positions[4] - sample.cam_pos_au
+                    + scale::planet_visual_radius_au(system.planets[4].radius_km) * DVec3::Y)
+                    .normalize_or_zero(),
+                aspect
+            ) || direction_in_frustum(
+                c,
+                (visual_positions[4]
+                    - sample.cam_pos_au
+                    - scale::planet_visual_radius_au(system.planets[4].radius_km) * DVec3::Y)
+                    .normalize_or_zero(),
+                aspect
+            ),
+            "{label}: no part of Hyperion's visual disk stayed in frame"
+        );
+    };
+
+    let mut c = CameraController::new();
+    c.start_cinematic(CinematicScene::TitanisMoonrise, universe);
+    for step in 0..120 {
+        c.sample_cinematic_at(6.0 + step as f64 * 0.1, universe);
+        assert_eq!((c.system_index, c.planet_index), (0, 5));
+        check_framed(&c, &format!("TitanisMoonrise step {step}"));
+    }
+    let mut odyssey = CameraController::new();
+    for t in [93.0, 94.0, 97.0, 100.0, 103.0, 105.0] {
+        odyssey.sample_cinematic_at(t, universe);
+        assert_eq!((odyssey.system_index, odyssey.planet_index), (0, 5));
+        check_framed(&odyssey, &format!("GrandOdyssey t={t}"));
+    }
+}
+
+#[test]
+fn scene_entry_and_manual_takeover_blends_are_frame_rate_independent() {
+    let universe = test_universe();
+    // Cross-body cinematic entry at 30 Hz vs 120 Hz.
+    for scene in [CinematicScene::BorealisRings, CinematicScene::GrandOdyssey] {
+        let make = || {
+            let mut c = manual_camera(0, 2, 0.09);
+            c.sim_time = 17.0;
+            set_altitude(&mut c, 0.09);
+            c.start_cinematic(scene, universe);
+            c
+        };
+        let mut coarse = make();
+        let mut fine = make();
+        for _ in 0..150 {
+            coarse.step(1.0 / 30.0, universe);
+        }
+        for _ in 0..600 {
+            fine.step(1.0 / 120.0, universe);
+        }
+        assert_eq!(coarse.system_index, fine.system_index);
+        assert_eq!(coarse.planet_index, fine.planet_index);
+        assert!(
+            (coarse.cam_rel_planet - fine.cam_rel_planet).length() < 1e-5,
+            "scene {scene:?} entry position diverged across frame rates"
+        );
+        assert!(angle_between(coarse.cam_forward, fine.cam_forward) < 1e-5);
+        assert!(angle_between(coarse.cam_up, fine.cam_up) < 1e-5);
+    }
+
+    // Manual takeover blend at 30 Hz vs 120 Hz.
+    let make_manual = || {
+        let mut c = CameraController::new();
+        c.start_cinematic(CinematicScene::BorealisRings, universe);
+        c.sample_cinematic_at(6.0, universe);
+        c.take_manual_control();
+        c
+    };
+    let mut coarse = make_manual();
+    let mut fine = make_manual();
+    for _ in 0..15 {
+        coarse.step(1.0 / 30.0, universe);
+    }
+    for _ in 0..60 {
+        fine.step(1.0 / 120.0, universe);
+    }
+    assert_eq!(coarse.mode, CameraMode::Manual);
+    assert_eq!(fine.mode, CameraMode::Manual);
+    assert!(
+        (coarse.cam_rel_planet - fine.cam_rel_planet).length() < 1e-5,
+        "manual takeover position diverged across frame rates"
+    );
+    assert!(angle_between(coarse.cam_forward, fine.cam_forward) < 1e-5);
+    assert!(angle_between(coarse.cam_up, fine.cam_up) < 1e-5);
 }

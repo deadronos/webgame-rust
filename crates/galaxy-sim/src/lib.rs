@@ -123,7 +123,7 @@ impl GalaxyEngine {
 
     pub fn start_cinematic(&mut self, scene_id: u32) -> Result<(), JsValue> {
         let scene = validate_scene_id(scene_id).map_err(|e| JsValue::from_str(&e))?;
-        self.camera.start_cinematic(scene);
+        self.camera.start_cinematic(scene, &self.universe);
         Ok(())
     }
 

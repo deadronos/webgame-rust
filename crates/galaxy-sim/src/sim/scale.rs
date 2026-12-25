@@ -77,10 +77,18 @@ pub const PLANET_WARP_PEAK_MAX_ALT_RADII: f64 = 140.0;
 
 /// Curated cinematic galaxy altitudes (kept here alongside the zoom presets so
 /// every high-altitude camera position is authored in one scale model).
-pub const GRAND_ODYSSEY_START_ALT_RADII: f64 = 32_000.0;
 pub const GRAND_ODYSSEY_GALAXY_HIGH_ALT_RADII: f64 = 34_000.0;
 pub const GRAND_ODYSSEY_GALAXY_LOW_ALT_RADII: f64 = 14_000.0;
 pub const GRAND_ODYSSEY_ORBIT_ALT_RADII: f64 = 1.65;
+/// Full Grand Odyssey timeline length in seconds. The loop transition ends exactly on the
+/// opening galaxy pose so `cycle == 0` and `cycle == CYCLE` are the same camera state.
+pub const GRAND_ODYSSEY_CYCLE_SECONDS: f64 = 126.0;
+/// Altitude of the high-altitude transfer arcs between Grand Odyssey chapters. Above the
+/// `HANDOFF_END_AU` crossfade for every catalog world, so focus switches happen in the galaxy pass.
+pub const GRAND_ODYSSEY_TRANSFER_ALT_RADII: f64 = 24_000.0;
+/// Minimum transfer altitude for blending into a cinematic scene from another body/system.
+/// Also above the galaxy handoff for every world, so entry switches never snap across terrain.
+pub const CINEMATIC_ENTRY_TRANSFER_ALT_RADII: f64 = 8_000.0;
 pub const GALAXY_PANORAMA_BASE_ALT_RADII: f64 = 28_000.0;
 pub const GALAXY_PANORAMA_SWING_ALT_RADII: f64 = 6_500.0;
 
