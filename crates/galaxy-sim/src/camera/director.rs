@@ -7,7 +7,7 @@ use crate::sim::math::smoothstep;
 use crate::sim::scale;
 use crate::sim::terrain::surface_radius_norm;
 use crate::sim::transform::planet_rotation_mat3_d;
-use crate::sim::universe::GalaxyUniverse;
+use crate::sim::universe::{GALAXY_STAR_COUNT, GalaxyUniverse};
 
 use super::clearance::spherical_dir;
 use super::{CameraController, CameraMode};
@@ -111,8 +111,9 @@ impl CameraController {
             CinematicScene::GalaxyPanorama => {
                 self.system_index = 0;
                 self.planet_index = 1;
-                self.cinematic_caption =
-                    "Barred Spiral Galaxy · 110,000 stars & ionized H-II star-forming arms".into();
+                self.cinematic_caption = format!(
+                    "Barred Spiral Galaxy · {GALAXY_STAR_COUNT} procedural stars & ionized H-II star-forming arms"
+                );
                 let alt = scale::GALAXY_PANORAMA_BASE_ALT_RADII
                     + (t * 0.12).sin() * scale::GALAXY_PANORAMA_SWING_ALT_RADII;
                 let yaw = t * 0.065 + 0.5;
@@ -135,8 +136,7 @@ impl CameraController {
             self.system_index = 0;
             self.planet_index = 1;
             let u = cycle / 9.0;
-            self.cinematic_caption =
-                "Grand Odyssey · Sweeping 95,000 light-years above the Spiral Galaxy".into();
+            self.cinematic_caption = "Grand Odyssey · Sweeping across the Spiral Galaxy".into();
             let alt = (scale::GRAND_ODYSSEY_GALAXY_HIGH_ALT_RADII.ln() * (1.0 - u)
                 + scale::GRAND_ODYSSEY_GALAXY_LOW_ALT_RADII.ln() * u)
                 .exp();

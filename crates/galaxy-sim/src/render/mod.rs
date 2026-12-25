@@ -386,7 +386,7 @@ impl Renderer {
             self.sky_star_mesh.draw_arrays(Gl::POINTS, 0);
         }
 
-        // 1C: Full 3D Spiral Galaxy (110,000 stars + 820 nebulae) when zooming out of a star system!
+        // 1C: Full 3D Spiral Galaxy (procedural stars + hero landmarks + nebulae) when zooming out of a star system!
         if galaxy_alpha > 0.004 {
             // Deliberate stylized scale handoff from the system AU frame to the
             // galaxy light-year frame (see `scale` module); both passes share the
@@ -408,7 +408,7 @@ impl Renderer {
                 .set_f32(&self.gl, "uAlpha", galaxy_alpha);
             self.galaxy_nebula_mesh.draw_arrays(Gl::POINTS, 0);
 
-            // 110,000 Spiral galaxy stars
+            // Procedural spiral galaxy stars plus hero-system landmark stars
             self.prog_galaxy_star.bind(&mut self.state);
             self.prog_galaxy_star
                 .set_mat4(&self.gl, "uViewProj", &vp_sky);

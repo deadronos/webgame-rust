@@ -16,7 +16,9 @@ pub use crate::sim::universe::PlanetArchetype;
 /// Shared flight-control limits and defaults. The engine setter/clamp paths, telemetry,
 /// and HUD slider metadata all read these single-source values.
 pub const TIME_SCALE_MIN: f64 = 0.0;
-pub const TIME_SCALE_MAX: f64 = 200.0;
+/// Upper clamp for the world/simulation time-scale multiplier, reusing the authoritative
+/// `sim::time::MAX_TIME_SCALE` constant.
+pub const TIME_SCALE_MAX: f64 = crate::sim::time::MAX_TIME_SCALE;
 pub const TIME_SCALE_STEP: f64 = 0.5;
 pub const DEFAULT_TIME_SCALE: f64 = 1.0;
 pub const TIME_SCALE_DECIMALS: u8 = 1;

@@ -22,7 +22,9 @@ crates/galaxy-sim/src/render/shaders/
 ```
 
 Each `.glsl` material file contains only the stage-specific declarations and
-`main` (plus any thin per-material wrapper functions).
+`main` (plus any thin per-material wrapper functions). `render/shaders.rs` publishes
+the composed sources; `render/mod.rs` pairs them into programs (the full-screen post
+passes reuse `SKY_DOME_VS`).
 
 ## Composition order
 
@@ -67,7 +69,7 @@ source has a single header and embeds each shared chunk at most once.
 
 ## Validation
 
-- `cargo test --workspace` runs the composition/shared-chunk safeguards in
+- `npm run test:rust` runs the composition/shared-chunk safeguards in
   `render/shaders.rs`.
 - The Playwright browser smoke test (`npm run test:e2e`) boots the app through
   `Renderer::new`, which compiles and links every shader program in headless

@@ -15,6 +15,9 @@ pub const MAX_SUBSTEP_SECONDS: f64 = 1.0 / 120.0;
 /// multiple of this grid so the world clock can wrap without a phase jump.
 pub const SIM_RATE_GRID: f64 = 0.0005;
 
+/// Upper clamp for the world/simulation time-scale multiplier accepted by the engine.
+pub const MAX_TIME_SCALE: f64 = 200.0;
+
 /// World/simulation clock wrap period (seconds): `2π / 0.0005 ≈ 12566.37 s` (~3.49 h).
 /// Every authored orbital/rotation/world-shader phase completes an integer number of cycles over
 /// this interval, preserving continuity while keeping `sim_time` bounded for `f64` precision.

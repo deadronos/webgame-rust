@@ -52,7 +52,7 @@ impl CinematicScene {
     pub fn description(self) -> &'static str {
         match self {
             Self::GrandOdyssey => {
-                "Seamless plunge from 95,000 ly down to Aurelia's sunlit ridges & beyond"
+                "Galaxy-to-surface plunge from deep space down to Aurelia's sunlit ridges & beyond"
             }
             Self::AureliaCanyon => {
                 "Low-altitude golden-hour swoop across Alpine peaks & coastal oceans"
@@ -63,7 +63,7 @@ impl CinematicScene {
                 "Cratered moon horizon skim with giant ringed Hyperion overhead"
             }
             Self::VesperaBiolum => "Twilight glide over glowing cyan alien valleys & violet seas",
-            Self::GalaxyPanorama => "High-altitude sweep above 110,000 spiral-arm stars & nebulae",
+            Self::GalaxyPanorama => "High-altitude sweep above procedural galaxy stars & nebulae",
         }
     }
 }

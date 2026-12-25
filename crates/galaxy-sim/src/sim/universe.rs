@@ -8,6 +8,19 @@ use crate::sim::scale::{KM_PER_AU, planet_physical_radius_au};
 /// Maximum plausible parent-relative orbit radius for a catalog moon, in parent radii.
 pub const MAX_MOON_ORBIT_PARENT_RADII: f64 = 100.0;
 
+/// Procedural galaxy stars generated for the central bulge, bar, and four spiral arms.
+/// Hero-system landmark stars are generated in addition to this count.
+pub const GALAXY_STAR_COUNT: usize = 110_000;
+
+const CORE_NEBULA_COUNT: usize = 140;
+const ARM_NEBULA_COUNT: usize = 680;
+
+/// Volumetric galaxy nebula sprites: warm core clouds plus H-II star-forming arm clouds.
+pub const GALAXY_NEBULA_COUNT: usize = CORE_NEBULA_COUNT + ARM_NEBULA_COUNT;
+
+/// Deep-sky background stars distributed on the unit sky dome.
+pub const DEEP_SKY_STAR_COUNT: usize = 6_500;
+
 /// Convert a distance expressed in parent-body radii to astronomical units.
 #[inline]
 pub const fn parent_radii_to_au(parent_radius_km: f64, parent_radii: f64) -> f64 {
@@ -488,8 +501,7 @@ impl GalaxyUniverse {
 }
 
 fn generate_spiral_galaxy_stars(rng: &mut Rng, systems: &[StarSystem]) -> Vec<GalaxyStar> {
-    const TOTAL_STARS: usize = 110_000;
-    let mut stars = Vec::with_capacity(TOTAL_STARS + systems.len());
+    let mut stars = Vec::with_capacity(GALAXY_STAR_COUNT + systems.len());
 
     // Add hero systems as luminous landmark stars first
     for sys in systems {
@@ -509,7 +521,7 @@ fn generate_spiral_galaxy_stars(rng: &mut Rng, systems: &[StarSystem]) -> Vec<Ga
     let num_arms = 4_usize;
     let arm_twist = 4.65_f64;
 
-    for i in 0..TOTAL_STARS {
+    for i in 0..GALAXY_STAR_COUNT {
         let u = rng.next_f64();
 
         let (pos, temp_norm, size, brightness) = if u < 0.20 {
@@ -603,12 +615,12 @@ fn generate_spiral_galaxy_stars(rng: &mut Rng, systems: &[StarSystem]) -> Vec<Ga
 }
 
 fn generate_galaxy_nebulae(rng: &mut Rng) -> Vec<GalaxyNebula> {
-    let mut nebulae = Vec::with_capacity(820);
+    let mut nebulae = Vec::with_capacity(GALAXY_NEBULA_COUNT);
     let galaxy_radius = 50_000.0_f64;
     let arm_twist = 4.65_f64;
 
     // Warm luminous core clouds
-    for i in 0..140 {
+    for i in 0..CORE_NEBULA_COUNT {
         let r = rng.next_f64().powf(1.4) * 11_000.0;
         let theta = rng.range_f64(0.0, std::f64::consts::TAU);
         let x = r * theta.cos() * 1.3;
@@ -628,7 +640,7 @@ fn generate_galaxy_nebulae(rng: &mut Rng) -> Vec<GalaxyNebula> {
     }
 
     // Spiral arm blue-cyan & magenta H-II star-forming clouds
-    for i in 0..680 {
+    for i in 0..ARM_NEBULA_COUNT {
         let arm = i % 4;
         let arm_offset = (arm as f64) * std::f64::consts::TAU / 4.0;
         let r_norm = rng.next_f64().powf(0.8);
@@ -665,9 +677,8 @@ fn generate_galaxy_nebulae(rng: &mut Rng) -> Vec<GalaxyNebula> {
 }
 
 fn generate_sky_dome_stars(rng: &mut Rng) -> Vec<GalaxyStar> {
-    const COUNT: usize = 6_500;
-    let mut stars = Vec::with_capacity(COUNT);
-    for _ in 0..COUNT {
+    let mut stars = Vec::with_capacity(DEEP_SKY_STAR_COUNT);
+    for _ in 0..DEEP_SKY_STAR_COUNT {
         // Uniformly distributed on unit sphere with subtle Milky Way band bias
         let theta = rng.range_f64(0.0, std::f64::consts::TAU);
         let z = if rng.next_f64() < 0.42 {
@@ -741,11 +752,10 @@ mod tests {
         assert_eq!(universe.systems.len(), 5);
         assert_eq!(
             universe.stars.len(),
-            110_000 + universe.systems.len(),
-            "110k spiral stars plus hero-system landmarks"
+            GALAXY_STAR_COUNT + universe.systems.len()
         );
-        assert_eq!(universe.nebulae.len(), 820);
-        assert_eq!(universe.background_stars.len(), 6_500);
+        assert_eq!(universe.nebulae.len(), GALAXY_NEBULA_COUNT);
+        assert_eq!(universe.background_stars.len(), DEEP_SKY_STAR_COUNT);
 
         for star in &universe.stars {
             for coord in star.pos_ly {
