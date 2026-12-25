@@ -7,6 +7,8 @@ layout(location = 4) in float aSeed;
 uniform mat4 uViewProj;
 uniform vec3 uCamPos;
 uniform float uViewportHeight;
+uniform float uPointScale;
+uniform float uPointClamp;
 uniform float uAlpha;
 
 out vec3 vColor;
@@ -19,8 +21,8 @@ void main() {
     gl_Position = clip;
 
     float dist = max(clip.w, 1200.0);
-    float ps = (aRadius * uViewportHeight * 1.15) / dist;
-    gl_PointSize = clamp(ps, 4.0, 420.0);
+    float ps = (aRadius * uViewportHeight * 1.15 * uPointScale) / dist;
+    gl_PointSize = clamp(ps, 4.0, uPointClamp);
 
     // Gently fade nebulae if camera flies right through their center
     float nearFade = smoothstep(800.0, 6500.0, length(rel));

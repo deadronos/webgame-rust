@@ -114,6 +114,107 @@ describe("bridge contract decoders", () => {
     );
   });
 
+  it("validates quality telemetry, tier metadata, and adaptive state contracts", () => {
+    expect(() => decodeTelemetry({ ...makeTelemetry(), quality_tier: "potato" })).toThrowError(
+      /telemetry\.quality_tier/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), render_scale: 0 })).toThrowError(
+      /telemetry\.render_scale/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), render_scale: 1.2 })).toThrowError(
+      /telemetry\.render_scale/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), adaptive_scale: 0 })).toThrowError(
+      /telemetry\.adaptive_scale/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), adaptive_state: "fast" })).toThrowError(
+      /telemetry\.adaptive_state/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), frame_time_ms: -1 })).toThrowError(
+      /telemetry\.frame_time_ms/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), hdr_enabled: "yes" })).toThrowError(
+      /telemetry\.hdr_enabled/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), max_texture_size: 1 })).toThrowError(
+      /telemetry\.max_texture_size/,
+    );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), max_texture_size: 2048.5 })).toThrowError(
+      /telemetry\.max_texture_size/,
+    );
+
+    const badTiers = sampleHudMetadata.quality.tiers.slice(0, 3);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, tiers: badTiers },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.tiers/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: {
+          ...sampleHudMetadata.quality,
+          tiers: sampleHudMetadata.quality.tiers.map((tier, index) =>
+            index === 1 ? { ...tier, level: 0 } : tier,
+          ),
+        },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.tiers\[1\]\.level/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: {
+          ...sampleHudMetadata.quality,
+          tiers: sampleHudMetadata.quality.tiers.map((tier, index) =>
+            index === 0 ? { ...tier, id: "turbo" } : tier,
+          ),
+        },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.tiers\[0\]\.id/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: {
+          ...sampleHudMetadata.quality,
+          tiers: sampleHudMetadata.quality.tiers.map((tier, index) =>
+            index === 0 ? { ...tier, dpr_cap: 0 } : tier,
+          ),
+        },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.tiers\[0\]\.dpr_cap/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, default_tier: "extreme" },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.default_tier/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, coarse_pointer_tier: "unknown" },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.coarse_pointer_tier/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, storage_key: "" },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.storage_key/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, adaptive_budget_ms: 0 },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.adaptive_budget_ms/);
+    expect(() =>
+      decodeHudMetadata({
+        ...sampleHudMetadata,
+        quality: { ...sampleHudMetadata.quality, adaptive_restore_ratio: 1 },
+      }),
+    ).toThrowError(/hud_metadata\.quality\.adaptive_restore_ratio/);
+  });
+
   it("validates HUD metadata limits, shortcuts, help, and initial state", () => {
     expect(() => decodeHudMetadata(null)).toThrowError(/hud_metadata/);
     expect(() =>

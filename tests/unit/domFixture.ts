@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type { HudClient, ZoomPresetLevel } from "../../src/ui/hudContract.ts";
+import type { HudClient, QualityTierLevel, ZoomPresetLevel } from "../../src/ui/hudContract.ts";
 import type {
   HudMetadata,
   PlanetAction,
@@ -213,6 +213,47 @@ export const sampleHudMetadata: HudMetadata = {
     decimals: 2,
     suffix: "",
   },
+  quality: {
+    tiers: [
+      {
+        id: "performance",
+        level: 0,
+        label: "Performance",
+        description: "Lean render scale and detail",
+        announcement: "Quality set to Performance",
+        dpr_cap: 1,
+      },
+      {
+        id: "balanced",
+        level: 1,
+        label: "Balanced",
+        description: "Slightly reduced scale and detail",
+        announcement: "Quality set to Balanced",
+        dpr_cap: 1.5,
+      },
+      {
+        id: "high",
+        level: 2,
+        label: "High",
+        description: "Default full-detail look",
+        announcement: "Quality set to High",
+        dpr_cap: 2,
+      },
+      {
+        id: "ultra",
+        level: 3,
+        label: "Ultra",
+        description: "Maximum DPR headroom and bloom blur",
+        announcement: "Quality set to Ultra",
+        dpr_cap: 3,
+      },
+    ],
+    default_tier: "high",
+    coarse_pointer_tier: "balanced",
+    storage_key: "aether.qualityTier",
+    adaptive_budget_ms: 16.7,
+    adaptive_restore_ratio: 0.72,
+  },
   shortcuts: [
     {
       command: "toggle_cinematic",
@@ -286,6 +327,13 @@ export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): Telem
     show_orbits: true,
     bloom_strength: 0.42,
     reduce_motion: false,
+    quality_tier: "high",
+    render_scale: 1,
+    adaptive_scale: 1,
+    adaptive_state: "steady",
+    frame_time_ms: 8.3,
+    hdr_enabled: true,
+    max_texture_size: 16384,
     active_patches: 128,
     max_lod_depth: 7,
     zoom_progress: 0.4567,
@@ -304,6 +352,7 @@ export interface HudClientCalls {
   readonly setShowOrbits: boolean[];
   readonly setBloomStrength: number[];
   readonly setReduceMotion: boolean[];
+  readonly setQualityTier: QualityTierLevel[];
 }
 
 export interface FakeHudData {
@@ -330,6 +379,7 @@ export function createFakeHudClient(data: FakeHudData = {}): {
     setShowOrbits: [],
     setBloomStrength: [],
     setReduceMotion: [],
+    setQualityTier: [],
   };
   let telemetry = data.telemetry ?? makeTelemetry();
   const metadata = data.metadata ?? sampleHudMetadata;
@@ -382,6 +432,19 @@ export function createFakeHudClient(data: FakeHudData = {}): {
         reduce_motion: reduce,
         ...(reduce && telemetry.mode !== "manual" ? { mode: "manual", cinematic_id: -1 } : {}),
       };
+    },
+    setQualityTier: (level) => {
+      calls.setQualityTier.push(level);
+      const tier = metadata.quality.tiers.find((entry) => entry.level === level);
+      if (tier) {
+        telemetry = {
+          ...telemetry,
+          quality_tier: tier.id,
+          render_scale: tier.level === 0 ? 0.62 : tier.level === 1 ? 0.82 : 1,
+          adaptive_scale: 1,
+          adaptive_state: "steady",
+        };
+      }
     },
   };
 

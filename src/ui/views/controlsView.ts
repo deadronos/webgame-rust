@@ -1,6 +1,7 @@
 import type { HudCommands } from "../hudContract.ts";
 import type {
   HudMetadata,
+  QualityTierSummary,
   SliderMetadata,
   TelemetrySnapshot,
   ZoomPresetSummary,
@@ -21,6 +22,9 @@ export interface ControlsElements {
   readonly sliderBloom: HTMLInputElement;
   readonly outBloom: HTMLOutputElement;
   readonly toggleReduceMotion: HTMLInputElement;
+  readonly qualityTiersContainer: HTMLElement;
+  readonly outQuality: HTMLOutputElement;
+  readonly qualityStatus: HTMLElement;
   readonly keybindGrid: HTMLElement;
 }
 
@@ -106,6 +110,60 @@ function renderKeybindHelp(container: HTMLElement, help: HudMetadata["help"]): v
   }
 }
 
+function renderQualityButtons(
+  container: HTMLElement,
+  tiers: readonly QualityTierSummary[],
+  commands: HudCommands,
+  handlers: ControlsHandlers,
+  signal: AbortSignal,
+): readonly HTMLButtonElement[] {
+  container.replaceChildren();
+  const buttons: HTMLButtonElement[] = [];
+  for (const tier of tiers) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "quality-tier-btn";
+    button.dataset["quality"] = String(tier.level);
+    button.dataset["qualityTier"] = tier.id;
+    button.title = tier.description;
+    button.textContent = tier.label;
+    button.addEventListener(
+      "click",
+      () => {
+        commands.setQualityTier(tier.level);
+        handlers.announce(tier.announcement);
+      },
+      { signal },
+    );
+    container.append(button);
+    buttons.push(button);
+  }
+  return buttons;
+}
+
+function formatQualityStatus(
+  metadata: HudMetadata,
+  telemetry: TelemetrySnapshot,
+): { summary: string; detail: string } {
+  const tier = metadata.quality.tiers.find((entry) => entry.id === telemetry.quality_tier);
+  const label = tier?.label ?? telemetry.quality_tier;
+  const scalePct = Math.round(telemetry.render_scale * 100);
+  const adaptivePct = Math.round(telemetry.adaptive_scale * 100);
+  const stateLabel =
+    telemetry.adaptive_state === "steady"
+      ? "Adaptive steady"
+      : telemetry.adaptive_state === "recovering"
+        ? "Adaptive restoring"
+        : "Adaptive throttled";
+  const adaptiveDetail =
+    telemetry.adaptive_state === "steady" ? stateLabel : `${stateLabel} (${adaptivePct}%)`;
+  const hdr = telemetry.hdr_enabled ? "HDR" : "LDR fallback";
+  return {
+    summary: `${label} · ${scalePct}%`,
+    detail: `${adaptiveDetail} · ${scalePct}% render scale · ${telemetry.frame_time_ms.toFixed(1)} ms / ${metadata.quality.adaptive_budget_ms.toFixed(1)} ms budget · ${hdr}`,
+  };
+}
+
 export function bindControlsView(
   elements: ControlsElements,
   presets: readonly ZoomPresetSummary[],
@@ -131,6 +189,13 @@ export function bindControlsView(
     signal,
   );
   renderKeybindHelp(elements.keybindGrid, metadata.help);
+  const qualityButtons = renderQualityButtons(
+    elements.qualityTiersContainer,
+    metadata.quality.tiers,
+    commands,
+    handlers,
+    signal,
+  );
 
   configureSlider(elements.sliderTimeScale, metadata.time_scale);
   configureSlider(elements.sliderBloom, metadata.bloom_strength);
@@ -192,6 +257,16 @@ export function bindControlsView(
         telemetry.bloom_strength,
       );
       elements.toggleReduceMotion.checked = telemetry.reduce_motion;
+
+      for (const button of qualityButtons) {
+        button.setAttribute(
+          "aria-pressed",
+          String(button.dataset["qualityTier"] === telemetry.quality_tier),
+        );
+      }
+      const qualityCopy = formatQualityStatus(metadata, telemetry);
+      elements.outQuality.textContent = qualityCopy.summary;
+      elements.qualityStatus.textContent = qualityCopy.detail;
 
       elements.hudRoot.hidden = !hudVisible;
       if (hudVisible) {

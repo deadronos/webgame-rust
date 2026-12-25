@@ -31,10 +31,14 @@ flowchart LR
   state, camera/cinematic logic, terrain sampling/quadtree generation, HUD control metadata, and
   every WebGL draw call.
 - The engine is authoritative for HUD control values and state: `get_hud_metadata()` supplies
-  slider limits/defaults/formatting, shortcut bindings, help rows, initial state, and
-  `default_reduce_motion`; `TelemetrySnapshot` carries live `time_scale`, `paused`, `show_orbits`,
-  `bloom_strength`, `reduce_motion`, `mode`, and `selected_scene_id`. HUD views render from
-  metadata/telemetry instead of keeping duplicate control flags.
+- The engine is authoritative for HUD control values and state: `get_hud_metadata()` supplies
+  slider limits/defaults/formatting, shortcut bindings, help rows, initial state,
+  `default_reduce_motion`, and quality tier metadata; `TelemetrySnapshot` carries live
+  `time_scale`, `paused`, `show_orbits`, `bloom_strength`, `reduce_motion`, `mode`,
+  `selected_scene_id`, and live quality/render-scale/adaptive/HDR state. HUD views render from
+  metadata/telemetry instead of keeping duplicate control flags. See
+  [Quality presets and adaptive scaling](./quality.md) and
+  [Accessibility & reduced motion](./accessibility.md).
 - `crates/galaxy-sim/src/lib.rs` is the only `wasm-bindgen` surface. It requests the canvas
   `WebGl2RenderingContext`, initializes `GalaxyUniverse` via the validated catalog
   (`GalaxyUniverse::try_generate`), and wires `CameraController` and `Renderer` together. All
@@ -137,7 +141,7 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
 - **HDR Bloom Intensity**: shared limits live in `sim/bridge.rs`; `clamp_bloom_strength` clamps
   finite values to `[0, 1.5]` and maps non-finite input to `0`. `HudMetadata` supplies
   `HDR Bloom Intensity`: `0`–`1.5`, default `0.42`, step `0.02`.
-- Initial engine defaults are single-sourced in `sim/bridge.rs`: paused = false, show_orbits = true, time_scale = 1.0, bloom_strength = 0.42, and selected_scene_id = 0 (`GrandOdyssey`). Reduced motion defaults to false (`DEFAULT_REDUCE_MOTION`); `set_reduce_motion(true)` immediately takes manual authority from the captured pose through the deterministic handoff blend, scene launches skip the flyover/entry transfer to land on their opening composition then settle through that handoff blend, and reduced-motion manual flight disables automatic horizon tilt while keeping explicit flight input.
+- Initial engine defaults are single-sourced in `sim/bridge.rs` and `sim/quality.rs`: paused = false, show_orbits = true, time_scale = 1.0, bloom_strength = 0.42, and selected_scene_id = 0 (`GrandOdyssey`); quality tier = `High`. Reduced motion defaults to false (`DEFAULT_REDUCE_MOTION`); `set_reduce_motion(true)` immediately takes manual authority from the captured pose through the deterministic handoff blend, scene launches skip the flyover/entry transfer to land on their opening composition then settle through that handoff blend, and reduced-motion manual flight disables automatic horizon tilt while keeping explicit flight input.
 - `CameraController::step` is the deterministic stepping entry point used by the engine and
   tests; it advances `sim_time` only when not paused, integrates in bounded substeps, and
   resets the velocity estimator on pause or reference changes so suspended/zero-delta frames
@@ -224,11 +228,16 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
   - `get_cinematic_scenes -> Vec<SceneSummary>` — ordered scenes with shortcut metadata.
   - `get_zoom_presets -> Vec<ZoomPresetSummary>` — canonical scale/zoom presets.
   - `get_hud_metadata -> HudMetadata` — slider limits/defaults/formatting (`SliderMetadata`),
-    metadata-bound `shortcuts` (`ShortcutBinding` with `HudCommandId`), ordered `help` rows,
-    initial scene/paused/orbits state, and `default_reduce_motion`.
+  - `get_hud_metadata -> HudMetadata` — slider limits/defaults/formatting (`SliderMetadata`),
+    quality tier metadata (`QualityMetadata` with tiers/DPR caps/default/coarse-pointer default/
+    storage key/adaptive budget), metadata-bound `shortcuts` (`ShortcutBinding` with
+    `HudCommandId`), ordered `help` rows, initial scene/paused/orbits state, and
+    `default_reduce_motion`.
   - `get_telemetry -> TelemetrySnapshot` — live target/regime/speed/zoom/LOD data plus
     authoritative control state (`mode`, `cinematic_id`, `selected_scene_id`, `time_scale`,
-    `paused`, `show_orbits`, `bloom_strength`, `reduce_motion`).
+    `paused`, `show_orbits`, `bloom_strength`, `reduce_motion`) and live quality state
+    (`quality_tier`, `render_scale`, `adaptive_scale`, `adaptive_state`, `frame_time_ms`,
+    `hdr_enabled`, `max_texture_size`).
 - DTOs live in `sim/bridge.rs`; enum tags are semantic snake_case values, never display labels.
   HUD copy/metadata (atlas actions, scene shortcuts, zoom preset labels, slider metadata,
   shortcut help) is provided by engine metadata.
@@ -269,10 +278,38 @@ passes run inside `Renderer::render` into an offscreen HDR scene target (`RGBA16
    outer atmospheric halo using snapshotted/restored GL state. Telemetry `active_patches` and
    `max_lod_depth` update from the visible leaves and reset to zero when the quadtree path is
    inactive.
-4. **Pass 4 — HDR post-processing**: bright-pass extract from the scene target into half-size
-   Bloom A; two ping-pong separable Gaussian blur iterations (A→B horizontal, B→A vertical);
-   final ACES Filmic + bloom + vignette composite of scene and Bloom A onto the default
-   framebuffer.
+4. **Pass 4 — HDR post-processing**: bright-pass extract from the scene target into Bloom A; a
+   tier-controlled number (1–3) of ping-pong separable Gaussian blur iterations (A→B horizontal,
+   B→A vertical); final ACES Filmic + bloom + vignette composite of scene and Bloom A onto the
+   default framebuffer. Bloom targets scale with the tier's bloom fraction (quarter-res for
+   Performance, half-res for High/Ultra).
+
+### Quality presets and adaptive scaling
+
+`sim/quality.rs` single-sources the four tiers (`Performance`, `Balanced`, `High`, `Ultra`),
+their per-tier cost profiles (render scale, DPR cap, bloom resolution/iterations, shader detail,
+point fractions/clamps, quadtree depth/build budget/patch grid), the frame-time hysteresis state
+machine, and capability/size clamping helpers. See [docs/quality.md](./quality.md) for the tier
+table, adaptive algorithm, benchmark notes, and screenshots.
+
+- `Renderer` owns `QualitySettings` + detected `RenderCapabilities`: `MAX_TEXTURE_SIZE` (queried,
+  clamped, default 2048) and `EXT_color_buffer_float` (`RGBA16F` HDR, else explicit `RGBA8` LDR
+  fallback reported via `hdr_enabled`). `ensure_targets` allocates the scene FBO at
+  `canvas × effective_render_scale` (clamped to max texture) and bloom targets at
+  `render_size × bloom_scale`.
+- `GalaxyEngine::tick` feeds the sanitized wall delta into the adaptive scaler; `set_quality_tier`
+  validates level `0..=3`, resets adaptation, and drops the quadtree via RAII so it rebuilds with
+  the tier's patch grid/depth/build budget. Adaptive resolution changes reallocate targets through
+  the existing drop-and-recreate path with no GPU leaks.
+- `PlanetQuadtree` now takes the tier's grid resolution (`9..=17`), max depth, and bounded build
+  budget (`MAX_PATCH_BUILD_BUDGET = 20`); deeper nodes prune/free when depth is lowered.
+  `build_patch_vertices_with_res` keeps the full 17×17 path byte-compatible while low tiers
+  submit far fewer vertices/triangles.
+- The TypeScript client reads `QualityMetadata` from `get_hud_metadata()` to persist the selected
+  tier id under the metadata storage key (validated against metadata tiers, try/catch guarded),
+  chooses the coarse-pointer fallback tier when no valid preference exists, and applies each
+  tier's DPR cap to the canvas backing store. The Controls dialog renders tier buttons and live
+  render-scale/adaptive/frame-time/HDR status from telemetry.
 
 ### GPU resource lifecycle
 
@@ -344,6 +381,11 @@ lib.rs facade
   bind the UI in `index.html`/`src/ui/views/controlsView.ts` (or relevant view), extend
   `HudCommands`/`HudClient` and `GalaxyClient`, and add unit/e2e coverage. Render values and
   pressed/label state from telemetry; avoid local duplicate flags in `src/ui/hud.ts`.
+- **Adjust quality tiers or adaptive behavior**: edit the single-source profiles, adaptive
+  constants, and clamping helpers in `sim/quality.rs`; metadata (`HudMetadata.quality`) and
+  telemetry follow automatically. Update `docs/quality.md`, the TypeScript contract via
+  `npm run contract:generate`, the quality tests in Rust/TS, and regenerate tier screenshots if
+  visuals change. The `High` profile is the compatibility reference for the authored look.
 - **Add a shader material**: follow [`docs/shaders.md`](./shaders.md): add GLSL stage files
   under `render/shaders/<group>/`, publish composed constants with `concat!`/`include_str!` in
   `render/shaders.rs` (plus composition tests), and compile/link it in `render/mod.rs` using
@@ -373,4 +415,5 @@ toolchain files, and scale/time constants by `crates/galaxy-sim/src/docs_hygiene
   wrap `2π / 0.1 ≈ 62.83` s; wall-delta clamp `[0, 0.08]` s; engine time-scale clamp
   `[0, 200]`.
 - HUD metadata: `World Time Scale`: `0–200×` (default `1.0×`, step `0.5×`); `HDR Bloom Intensity`: `0–1.5` (default `0.42`, step `0.02`).
+- Render quality: **4 render quality tiers** (`Performance` 0 / `Balanced` 1 / `High` 2 default / `Ultra` 3) with adaptive frame-time scaling (`16.7` ms budget, hysteresis; `High` preserves the authored look).
 - Pinned tooling: Rust **1.99.1**, `wasm-pack` **0.15.0**, npm **11.20.0**, Node.js **22+** (CI 24).

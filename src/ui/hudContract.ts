@@ -1,5 +1,6 @@
 import type {
   HudMetadata,
+  QualityTierLevel,
   SceneSummary,
   SystemSummary,
   TelemetrySnapshot,
@@ -7,7 +8,7 @@ import type {
   ZoomPresetSummary,
 } from "../engine/types.ts";
 
-export type { ZoomPresetLevel };
+export type { QualityTierLevel, ZoomPresetLevel };
 
 /** Read-only engine data consumed by HUD views. */
 export interface HudQueries {
@@ -29,6 +30,7 @@ export interface HudCommands {
   setShowOrbits(show: boolean): void;
   setBloomStrength(strength: number): void;
   setReduceMotion(reduce: boolean): void;
+  setQualityTier(level: QualityTierLevel): void;
 }
 
 export type HudClient = HudQueries & HudCommands;

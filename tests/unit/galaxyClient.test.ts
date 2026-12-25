@@ -27,6 +27,7 @@ const fake = vi.hoisted(() => {
     orbitsCalls: boolean[];
     bloomCalls: number[];
     reduceMotionCalls: boolean[];
+    qualityTierCalls: number[];
     freeCalls: number;
   }
 
@@ -52,6 +53,13 @@ const fake = vi.hoisted(() => {
     show_orbits: true,
     bloom_strength: 0.42,
     reduce_motion: false,
+    quality_tier: "high",
+    render_scale: 1,
+    adaptive_scale: 1,
+    adaptive_state: "steady",
+    frame_time_ms: 8.3,
+    hdr_enabled: true,
+    max_texture_size: 16384,
     active_patches: 6,
     max_lod_depth: 0,
     zoom_progress: 0.9,
@@ -67,7 +75,7 @@ const fake = vi.hoisted(() => {
     catalog: unknown = [];
     scenes: unknown = [];
     zoomPresets: unknown = [];
-    hudMetadata: unknown = {};
+    hudMetadata: unknown = sampleHudMetadata;
     telemetry: unknown = defaultTelemetry;
     telemetryCalls = 0;
     tickDeltas: number[] = [];
@@ -85,6 +93,7 @@ const fake = vi.hoisted(() => {
     orbitsCalls: boolean[] = [];
     bloomCalls: number[] = [];
     reduceMotionCalls: boolean[] = [];
+    qualityTierCalls: number[] = [];
     freeCalls = 0;
 
     constructor(canvas: HTMLCanvasElement) {
@@ -153,6 +162,10 @@ const fake = vi.hoisted(() => {
       this.reduceMotionCalls.push(reduce);
       const telemetry = this.telemetry as TelemetrySnapshot;
       this.telemetry = { ...telemetry, reduce_motion: reduce };
+    }
+
+    set_quality_tier(level: number): void {
+      this.qualityTierCalls.push(level);
     }
 
     tick(dtSeconds: number): void {
@@ -249,11 +262,13 @@ beforeEach(() => {
   vi.stubGlobal("cancelAnimationFrame", cancelRafSpy);
   vi.stubGlobal("ResizeObserver", FakeResizeObserver);
   vi.spyOn(performance, "now").mockImplementation(() => currentTime);
+  window.localStorage.clear();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  window.localStorage.clear();
   document.body.innerHTML = "";
 });
 
@@ -448,6 +463,7 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     client.setShowOrbits(false);
     client.setBloomStrength(0.73);
     client.setReduceMotion(true);
+    client.setQualityTier(0);
 
     expect(engine.startCinematicCalls).toEqual([3]);
     expect(engine.exitCinematicCalls).toBe(1);
@@ -459,6 +475,7 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     expect(engine.orbitsCalls).toEqual([false]);
     expect(engine.bloomCalls).toEqual([0.73]);
     expect(engine.reduceMotionCalls).toEqual([false, true]);
+    expect(engine.qualityTierCalls).toEqual([2, 0]);
   });
 
   it("applies reduced motion before the first tick and reapplies it after context restore", async () => {
@@ -477,7 +494,72 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     const restored = latestEngine();
     expect(restored).not.toBe(engine);
     expect(restored.reduceMotionCalls).toEqual([true]);
+    // Quality tier is re-applied to the restored engine too (High default).
+    expect(restored.qualityTierCalls).toEqual([2]);
     client.dispose();
+  });
+
+  it("loads persisted quality, falls back on invalid values, and uses coarse-pointer defaults", async () => {
+    const metadata = sampleHudMetadata.quality;
+
+    window.localStorage.setItem(metadata.storage_key, "performance");
+    const persisted = await createClient();
+    expect(persisted.engine.qualityTierCalls).toEqual([0]);
+    persisted.client.dispose();
+
+    window.localStorage.setItem(metadata.storage_key, "not-a-tier");
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: query === "(pointer: coarse)" })),
+    );
+    const coarse = await createClient();
+    expect(coarse.engine.qualityTierCalls).toEqual([1]);
+    coarse.client.dispose();
+
+    window.localStorage.setItem(metadata.storage_key, "not-a-tier");
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => ({ matches: false })),
+    );
+    const fallback = await createClient();
+    expect(fallback.engine.qualityTierCalls).toEqual([2]);
+    fallback.client.dispose();
+  });
+
+  it("applies tier DPR caps to canvas backing size and persists tier changes", async () => {
+    const originalDpr = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { value: 3, configurable: true });
+    try {
+      const canvas = makeCanvas(800, 600);
+      const { client, engine } = await createClient(canvas);
+      // High default caps DPR at 2.
+      expect(canvas.width).toBe(1600);
+      expect(canvas.height).toBe(1200);
+
+      client.setQualityTier(3);
+      expect(canvas.width).toBe(2400);
+      expect(canvas.height).toBe(1800);
+      expect(window.localStorage.getItem(sampleHudMetadata.quality.storage_key)).toBe("ultra");
+
+      client.setQualityTier(0);
+      expect(canvas.width).toBe(800);
+      expect(canvas.height).toBe(600);
+      expect(window.localStorage.getItem(sampleHudMetadata.quality.storage_key)).toBe(
+        "performance",
+      );
+      expect(engine.qualityTierCalls).toEqual([2, 3, 0]);
+      expect(engine.resizeCalls).toEqual([
+        [1600, 1200],
+        [2400, 1800],
+        [800, 600],
+      ]);
+    } finally {
+      if (originalDpr) {
+        Object.defineProperty(window, "devicePixelRatio", originalDpr);
+      } else {
+        Reflect.deleteProperty(window, "devicePixelRatio");
+      }
+    }
   });
 
   it("fails fast with BridgeContractError on malformed engine payloads", async () => {

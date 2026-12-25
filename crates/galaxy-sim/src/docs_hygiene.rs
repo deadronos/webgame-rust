@@ -13,7 +13,11 @@ use crate::sim::bridge::{
     BLOOM_STRENGTH_DECIMALS, BLOOM_STRENGTH_MAX, BLOOM_STRENGTH_MIN, BLOOM_STRENGTH_STEP,
     DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_SHOW_ORBITS, DEFAULT_TIME_SCALE,
     TIME_SCALE_DECIMALS, TIME_SCALE_MAX, TIME_SCALE_MIN, TIME_SCALE_STEP, ZoomPreset,
-    zoom_preset_summaries,
+    quality_metadata, zoom_preset_summaries,
+};
+use crate::sim::quality::{
+    ADAPTIVE_BUDGET_MS, COARSE_POINTER_QUALITY_TIER, DEFAULT_QUALITY_TIER, QUALITY_PERSISTENCE_KEY,
+    QualityTier,
 };
 use crate::sim::scale::{
     GALAXY_PRESET_ALT_RADII, GAS_GIANT_SURFACE_PRESET_ALT_RADII, HANDOFF_END_AU, HANDOFF_START_AU,
@@ -35,6 +39,7 @@ const DOC_FILES: &[&str] = &[
     "docs/how-rust-and-typescript-work-together.md",
     "docs/rust-engine-module-map.md",
     "docs/shaders.md",
+    "docs/quality.md",
 ];
 
 fn repo_root() -> PathBuf {
@@ -117,12 +122,47 @@ fn documented_inventory_and_limits_match_source_constants() {
     assert_eq!(metadata.initial_paused, DEFAULT_PAUSED);
     assert_eq!(metadata.initial_show_orbits, DEFAULT_SHOW_ORBITS);
     assert_eq!(metadata.initial_scene_id, default_scene_id());
+    assert_eq!(metadata.quality, quality_metadata());
+    assert_eq!(metadata.quality.default_tier, DEFAULT_QUALITY_TIER);
+    assert_eq!(
+        metadata.quality.coarse_pointer_tier,
+        COARSE_POINTER_QUALITY_TIER
+    );
+    assert_eq!(metadata.quality.storage_key, QUALITY_PERSISTENCE_KEY);
+    assert_eq!(metadata.quality.tiers.len(), QualityTier::ALL.len());
 
     let readme = normalize_whitespace(&read_repo_file("README.md"));
     let architecture = normalize_whitespace(&read_repo_file("docs/architecture.md"));
+    let quality_doc = normalize_whitespace(&read_repo_file("docs/quality.md"));
     let guide = normalize_whitespace(&read_repo_file(
         "docs/how-rust-and-typescript-work-together.md",
     ));
+    assert_contains(
+        &quality_doc,
+        QUALITY_PERSISTENCE_KEY,
+        "docs/quality.md",
+        "document the single-source quality persistence key",
+    );
+    assert_contains(
+        &quality_doc,
+        &format!("ADAPTIVE_BUDGET_MS = {}", format_number(ADAPTIVE_BUDGET_MS)),
+        "docs/quality.md",
+        "document the single-source adaptive frame budget",
+    );
+    for tier in QualityTier::ALL {
+        assert_contains(
+            &quality_doc,
+            tier.label(),
+            "docs/quality.md",
+            "document every quality tier label",
+        );
+    }
+    assert_contains(
+        &readme,
+        "docs/quality.md",
+        "README.md",
+        "link the quality tiers/adaptive scaling documentation",
+    );
 
     let readme_inventory = format!(
         "{} procedural galaxy stars plus {} hero-system landmark stars ({} galaxy points), {} nebulae, {} deep-sky stars, and {} curated star systems with {} worlds",

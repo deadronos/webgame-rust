@@ -794,9 +794,18 @@ impl Mesh {
         self.vao.bind();
     }
 
-    pub(crate) fn draw_arrays(&self, mode: u32, first: i32) {
+    pub(crate) fn vertex_count(&self) -> i32 {
+        self.count
+    }
+
+    /// Draw a subrange starting at `first` (used by quality tier point-count fractions).
+    pub(crate) fn draw_arrays_count(&self, mode: u32, first: i32, count: i32) {
+        let count = count.clamp(0, self.count);
+        if count == 0 {
+            return;
+        }
         self.vao.bind();
-        self.gl.draw_arrays(mode, first, self.count);
+        self.gl.draw_arrays(mode, first, count);
     }
 
     pub(crate) fn draw_elements_u16(&self, mode: u32) {

@@ -9,6 +9,11 @@
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::sim::quality::{
+    ADAPTIVE_BUDGET_MS, ADAPTIVE_RESTORE_RATIO, COARSE_POINTER_QUALITY_TIER, DEFAULT_QUALITY_TIER,
+    QUALITY_PERSISTENCE_KEY,
+};
+pub use crate::sim::quality::{AdaptiveState, QualityTier};
 use crate::sim::scale;
 pub use crate::sim::scale::ScaleRegime;
 pub use crate::sim::universe::PlanetArchetype;
@@ -250,11 +255,57 @@ pub struct SliderMetadata {
     pub suffix: String,
 }
 
+/// User-facing metadata for one selectable render quality tier.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct QualityTierSummary {
+    pub id: QualityTier,
+    #[ts(type = "0 | 1 | 2 | 3")]
+    pub level: u32,
+    pub label: String,
+    pub description: String,
+    pub announcement: String,
+    pub dpr_cap: f64,
+}
+
+/// Single-source quality-tier, persistence, and adaptive-scaling metadata for the HUD.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct QualityMetadata {
+    pub tiers: Vec<QualityTierSummary>,
+    pub default_tier: QualityTier,
+    pub coarse_pointer_tier: QualityTier,
+    pub storage_key: String,
+    pub adaptive_budget_ms: f64,
+    pub adaptive_restore_ratio: f64,
+}
+
+/// Build quality metadata from the authoritative tier profiles and adaptive constants.
+pub fn quality_metadata() -> QualityMetadata {
+    QualityMetadata {
+        tiers: QualityTier::ALL
+            .into_iter()
+            .map(|tier| QualityTierSummary {
+                id: tier,
+                level: tier.level(),
+                label: tier.label().to_string(),
+                description: tier.description().to_string(),
+                announcement: tier.announcement().to_string(),
+                dpr_cap: tier.profile().dpr_cap,
+            })
+            .collect(),
+        default_tier: DEFAULT_QUALITY_TIER,
+        coarse_pointer_tier: COARSE_POINTER_QUALITY_TIER,
+        storage_key: QUALITY_PERSISTENCE_KEY.to_string(),
+        adaptive_budget_ms: ADAPTIVE_BUDGET_MS,
+        adaptive_restore_ratio: ADAPTIVE_RESTORE_RATIO,
+    }
+}
+
 /// Single-source HUD control metadata exposed to TypeScript.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct HudMetadata {
     pub time_scale: SliderMetadata,
     pub bloom_strength: SliderMetadata,
+    pub quality: QualityMetadata,
     pub shortcuts: Vec<ShortcutBinding>,
     pub help: Vec<HelpEntry>,
     pub initial_scene_id: u32,
@@ -301,6 +352,18 @@ pub struct TelemetrySnapshot {
     pub bloom_strength: f64,
     // Whether continuous cinematic camera motion is suppressed (calm manual flight by default).
     pub reduce_motion: bool,
+    pub quality_tier: QualityTier,
+    // Effective internal scene render scale relative to the canvas backing store (0..=1].
+    pub render_scale: f64,
+    // Adaptive multiplier applied on top of the tier's base render scale (0..=1].
+    pub adaptive_scale: f64,
+    pub adaptive_state: AdaptiveState,
+    // Smoothed wall-clock frame time in milliseconds.
+    pub frame_time_ms: f64,
+    // True when float render targets enable the HDR path; false reports the explicit LDR fallback.
+    pub hdr_enabled: bool,
+    // Detected WebGL `MAX_TEXTURE_SIZE` cap used for render-target sizing.
+    pub max_texture_size: u32,
     pub active_patches: usize,
     pub max_lod_depth: u8,
     // Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.
@@ -339,6 +402,10 @@ pub fn typescript_contract() -> String {
         ShortcutBinding::decl(&cfg),
         HelpEntry::decl(&cfg),
         SliderMetadata::decl(&cfg),
+        QualityTier::decl(&cfg),
+        AdaptiveState::decl(&cfg),
+        QualityTierSummary::decl(&cfg),
+        QualityMetadata::decl(&cfg),
         HudMetadata::decl(&cfg),
         TelemetrySnapshot::decl(&cfg),
     ];
@@ -407,6 +474,10 @@ mod tests {
             "ShortcutBinding",
             "HelpEntry",
             "SliderMetadata",
+            "QualityTier",
+            "AdaptiveState",
+            "QualityTierSummary",
+            "QualityMetadata",
             "HudMetadata",
             "TelemetrySnapshot",
         ] {
@@ -444,5 +515,43 @@ mod tests {
             assert!(TIME_SCALE_STEP > 0.0);
             assert!(BLOOM_STRENGTH_STEP > 0.0);
         }
+    }
+
+    #[test]
+    fn quality_metadata_matches_tier_profiles_and_adaptive_constants() {
+        let quality = quality_metadata();
+        assert_eq!(quality.tiers.len(), QualityTier::ALL.len());
+        assert_eq!(quality.default_tier, DEFAULT_QUALITY_TIER);
+        assert_eq!(quality.coarse_pointer_tier, COARSE_POINTER_QUALITY_TIER);
+        assert_eq!(quality.storage_key, QUALITY_PERSISTENCE_KEY);
+        assert_eq!(quality.adaptive_budget_ms, ADAPTIVE_BUDGET_MS);
+        assert_eq!(quality.adaptive_restore_ratio, ADAPTIVE_RESTORE_RATIO);
+        assert!(quality.adaptive_budget_ms > 0.0);
+        assert!(quality.adaptive_restore_ratio > 0.0 && quality.adaptive_restore_ratio < 1.0);
+        assert!(!quality.storage_key.is_empty());
+
+        for (idx, tier) in quality.tiers.iter().enumerate() {
+            let expected = QualityTier::ALL[idx];
+            assert_eq!(tier.id, expected);
+            assert_eq!(tier.level, idx as u32);
+            assert_eq!(tier.level, expected.level());
+            assert_eq!(tier.label, expected.label());
+            assert_eq!(tier.description, expected.description());
+            assert_eq!(tier.announcement, expected.announcement());
+            assert_eq!(tier.dpr_cap, expected.profile().dpr_cap);
+            assert!(tier.dpr_cap > 0.0);
+        }
+        assert!(
+            quality
+                .tiers
+                .iter()
+                .any(|tier| tier.id == quality.default_tier)
+        );
+        assert!(
+            quality
+                .tiers
+                .iter()
+                .any(|tier| tier.id == quality.coarse_pointer_tier)
+        );
     }
 }

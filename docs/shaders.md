@@ -52,6 +52,11 @@ source has a single header and embeds each shared chunk at most once.
 - Keep the clock contract in `render/shaders.rs` in mind: `uTime` is periodic in both
   world and ornament shaders, so any time-varying noise offset must remain
   periodic to avoid wrap discontinuities.
+- Quality uniforms are authored to preserve full detail at `1.0`: `uTerrainDetail`
+  and `uSkyDetail` map `0..1` to `1..4` FBM octaves (`1.0` resolves to the existing
+  4-octave count), `uTerrainBump` gates the finite-difference micro-normal block,
+  `uPointClamp` caps galaxy/sky point sizes, and `uPointScale`/`uPointClamp` on
+  nebula sprites control billboard size/overdraw. See `docs/quality.md` for tiers.
 
 ## Adding a new shader material
 

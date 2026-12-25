@@ -1,4 +1,5 @@
 import type {
+  AdaptiveState,
   FlightMode,
   HelpEntry,
   HudCommandId,
@@ -7,6 +8,10 @@ import type {
   PlanetActionId,
   PlanetArchetype,
   PlanetSummary,
+  QualityMetadata,
+  QualityTier,
+  QualityTierLevel,
+  QualityTierSummary,
   ScaleRegime,
   SceneSummary,
   ShortcutBinding,
@@ -70,6 +75,19 @@ const HUD_COMMANDS: Record<HudCommandId, true> = {
   next_scene: true,
   toggle_pause: true,
   toggle_orbits: true,
+};
+
+const QUALITY_TIERS: Record<QualityTier, true> = {
+  performance: true,
+  balanced: true,
+  high: true,
+  ultra: true,
+};
+
+const ADAPTIVE_STATES: Record<AdaptiveState, true> = {
+  steady: true,
+  throttled: true,
+  recovering: true,
 };
 
 function fail(path: string, expected: string, received: unknown): never {
@@ -147,6 +165,17 @@ function isZoomPresetLevel(value: unknown): value is ZoomPresetLevel {
 
 function expectZoomPresetLevel(value: unknown, path: string): ZoomPresetLevel {
   if (!isZoomPresetLevel(value)) {
+    fail(path, "0 | 1 | 2 | 3", value);
+  }
+  return value;
+}
+
+function isQualityTierLevel(value: unknown): value is QualityTierLevel {
+  return value === 0 || value === 1 || value === 2 || value === 3;
+}
+
+function expectQualityTierLevel(value: unknown, path: string): QualityTierLevel {
+  if (!isQualityTierLevel(value)) {
     fail(path, "0 | 1 | 2 | 3", value);
   }
   return value;
@@ -275,6 +304,90 @@ function decodeHelpEntry(value: unknown, path: string): HelpEntry {
   };
 }
 
+function decodeQualityTierSummary(value: unknown, path: string): QualityTierSummary {
+  const record = expectRecord(value, path);
+  const dprCap = expectNumber(record["dpr_cap"], `${path}.dpr_cap`);
+  if (dprCap <= 0 || dprCap > 4) {
+    fail(`${path}.dpr_cap`, "number in (0, 4]", dprCap);
+  }
+  return {
+    id: expectEnum(QUALITY_TIERS, record["id"], `${path}.id`, "QualityTier"),
+    level: expectQualityTierLevel(record["level"], `${path}.level`),
+    label: expectString(record["label"], `${path}.label`),
+    description: expectString(record["description"], `${path}.description`),
+    announcement: expectString(record["announcement"], `${path}.announcement`),
+    dpr_cap: dprCap,
+  };
+}
+
+function decodeQualityMetadata(value: unknown, path: string): QualityMetadata {
+  const record = expectRecord(value, path);
+  const tiers = expectArray(record["tiers"], `${path}.tiers`).map((tier, index) =>
+    decodeQualityTierSummary(tier, `${path}.tiers[${index}]`),
+  );
+  if (tiers.length !== 4) {
+    fail(`${path}.tiers`, "4 quality tiers", tiers.length);
+  }
+  const seenLevels = new Set<number>();
+  const seenIds = new Set<QualityTier>();
+  for (const [index, tier] of tiers.entries()) {
+    if (seenLevels.has(tier.level)) {
+      fail(`${path}.tiers[${index}].level`, "unique tier level", tier.level);
+    }
+    if (seenIds.has(tier.id)) {
+      fail(`${path}.tiers[${index}].id`, "unique tier id", tier.id);
+    }
+    seenLevels.add(tier.level);
+    seenIds.add(tier.id);
+  }
+  for (const level of [0, 1, 2, 3] as const) {
+    if (!seenLevels.has(level)) {
+      fail(`${path}.tiers`, "levels 0..=3 present", level);
+    }
+  }
+  const defaultTier = expectEnum(
+    QUALITY_TIERS,
+    record["default_tier"],
+    `${path}.default_tier`,
+    "QualityTier",
+  );
+  const coarsePointerTier = expectEnum(
+    QUALITY_TIERS,
+    record["coarse_pointer_tier"],
+    `${path}.coarse_pointer_tier`,
+    "QualityTier",
+  );
+  if (!seenIds.has(defaultTier)) {
+    fail(`${path}.default_tier`, "tier present in tiers", defaultTier);
+  }
+  if (!seenIds.has(coarsePointerTier)) {
+    fail(`${path}.coarse_pointer_tier`, "tier present in tiers", coarsePointerTier);
+  }
+  const storageKey = expectString(record["storage_key"], `${path}.storage_key`);
+  if (storageKey.length === 0) {
+    fail(`${path}.storage_key`, "non-empty string", storageKey);
+  }
+  const adaptiveBudgetMs = expectNumber(record["adaptive_budget_ms"], `${path}.adaptive_budget_ms`);
+  if (adaptiveBudgetMs <= 0) {
+    fail(`${path}.adaptive_budget_ms`, "positive number", adaptiveBudgetMs);
+  }
+  const adaptiveRestoreRatio = expectNumber(
+    record["adaptive_restore_ratio"],
+    `${path}.adaptive_restore_ratio`,
+  );
+  if (adaptiveRestoreRatio <= 0 || adaptiveRestoreRatio >= 1) {
+    fail(`${path}.adaptive_restore_ratio`, "number in (0, 1)", adaptiveRestoreRatio);
+  }
+  return {
+    tiers,
+    default_tier: defaultTier,
+    coarse_pointer_tier: coarsePointerTier,
+    storage_key: storageKey,
+    adaptive_budget_ms: adaptiveBudgetMs,
+    adaptive_restore_ratio: adaptiveRestoreRatio,
+  };
+}
+
 export function decodeHudMetadata(value: unknown): HudMetadata {
   const record = expectRecord(value, "hud_metadata");
   const shortcuts = expectArray(record["shortcuts"], "hud_metadata.shortcuts").map(
@@ -293,6 +406,7 @@ export function decodeHudMetadata(value: unknown): HudMetadata {
   return {
     time_scale: decodeSliderMetadata(record["time_scale"], "hud_metadata.time_scale"),
     bloom_strength: decodeSliderMetadata(record["bloom_strength"], "hud_metadata.bloom_strength"),
+    quality: decodeQualityMetadata(record["quality"], "hud_metadata.quality"),
     shortcuts,
     help,
     initial_scene_id: expectInteger(record["initial_scene_id"], "hud_metadata.initial_scene_id"),
@@ -332,6 +446,19 @@ export function decodeTelemetry(value: unknown): TelemetrySnapshot {
   if (zoomProgress < 0 || zoomProgress > 1) {
     fail("telemetry.zoom_progress", "number in [0, 1]", zoomProgress);
   }
+  const renderScale = expectNumber(record["render_scale"], "telemetry.render_scale");
+  if (renderScale <= 0 || renderScale > 1) {
+    fail("telemetry.render_scale", "number in (0, 1]", renderScale);
+  }
+  const adaptiveScale = expectNumber(record["adaptive_scale"], "telemetry.adaptive_scale");
+  if (adaptiveScale <= 0 || adaptiveScale > 1) {
+    fail("telemetry.adaptive_scale", "number in (0, 1]", adaptiveScale);
+  }
+  const frameTimeMs = expectNumber(record["frame_time_ms"], "telemetry.frame_time_ms");
+  if (frameTimeMs < 0) {
+    fail("telemetry.frame_time_ms", "non-negative number", frameTimeMs);
+  }
+  const maxTextureSize = expectInteger(record["max_texture_size"], "telemetry.max_texture_size", 2);
   return {
     system_index: expectInteger(record["system_index"], "telemetry.system_index"),
     system_name: expectString(record["system_name"], "telemetry.system_name"),
@@ -367,6 +494,23 @@ export function decodeTelemetry(value: unknown): TelemetrySnapshot {
     show_orbits: expectBoolean(record["show_orbits"], "telemetry.show_orbits"),
     bloom_strength: expectNumber(record["bloom_strength"], "telemetry.bloom_strength"),
     reduce_motion: expectBoolean(record["reduce_motion"], "telemetry.reduce_motion"),
+    quality_tier: expectEnum(
+      QUALITY_TIERS,
+      record["quality_tier"],
+      "telemetry.quality_tier",
+      "QualityTier",
+    ),
+    render_scale: renderScale,
+    adaptive_scale: adaptiveScale,
+    adaptive_state: expectEnum(
+      ADAPTIVE_STATES,
+      record["adaptive_state"],
+      "telemetry.adaptive_state",
+      "AdaptiveState",
+    ),
+    frame_time_ms: frameTimeMs,
+    hdr_enabled: expectBoolean(record["hdr_enabled"], "telemetry.hdr_enabled"),
+    max_texture_size: maxTextureSize,
     active_patches: expectInteger(record["active_patches"], "telemetry.active_patches"),
     max_lod_depth: expectInteger(record["max_lod_depth"], "telemetry.max_lod_depth"),
     zoom_progress: zoomProgress,

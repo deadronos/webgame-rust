@@ -17,10 +17,14 @@ keep it readable, operable, and calm across input methods and browser preference
   - `@media (prefers-contrast: more)` switches to opaque near-black panels, brighter borders/text,
     and stronger active-state outlines.
   - `@media (forced-colors: active)` maps panel, focus, and active state colors to system colors.
-- **Color-independent state:** pressed toolbar buttons, active scene cards, and the current planet
-  row show a visible checkmark cue in addition to color/border/background changes, and expose
-  semantic state through `aria-pressed` or `aria-current`. The scale gauge is also a
-  `role="progressbar"` with `aria-valuenow`/`aria-valuetext` updated from telemetry.
+- **Color-independent state:** pressed toolbar buttons, active scene cards, render-quality tier
+  buttons, and the current planet row show a visible checkmark/active styling in addition to
+  color/border/background changes, and expose semantic state through `aria-pressed` or
+  `aria-current`. The scale gauge is also a `role="progressbar"` with
+  `aria-valuenow`/`aria-valuetext` updated from telemetry. The Controls dialog's quality tiers are
+  a metadata-driven `role="group"` labelled by **Render Quality**; live render-scale/adaptive
+  status updates in plain text (not a live region) so per-frame telemetry never spams screen
+  readers, while clicking a tier announces its selection through `#a11y-status`.
 
 ## Fonts
 
@@ -84,8 +88,9 @@ and offline/deployed builds keep stable metrics; every font stack ends in system
 ## Automated checks
 
 - `tests/unit/hud.test.ts`, `keyboardScope.test.ts`, and `preferences.test.ts` cover focus
-  transfer/inert state, overlay focus return, persisted motion preference resolution, and shortcut
-  scoping.
+  transfer/inert state, overlay focus return, persisted motion preference resolution, shortcut
+  scoping, and metadata/telemetry-driven controls including quality tier buttons.
 - `tests/e2e/accessibility.spec.ts` covers keyboard-only flight/focus, reduced-motion startup and
   persistence, 320px portrait/landscape layouts, 200% text zoom, and automated `@axe-core/playwright`
-  scans of the default HUD, Controls dialog, and Atlas popover.
+  scans of the default HUD, Controls dialog (including the quality tier group), and Atlas popover;
+  `tests/e2e/smoke.spec.ts` also covers quality tier switching and reload persistence.

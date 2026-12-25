@@ -7,6 +7,7 @@ use crate::sim::bridge::{
     DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_REDUCE_MOTION, DEFAULT_SHOW_ORBITS,
     DEFAULT_TIME_SCALE, HelpEntry, HudCommandId, HudMetadata, SceneSummary, ShortcutBinding,
     SliderMetadata, TIME_SCALE_DECIMALS, TIME_SCALE_MAX, TIME_SCALE_MIN, TIME_SCALE_STEP,
+    quality_metadata,
 };
 use crate::sim::scale;
 
@@ -215,6 +216,7 @@ pub fn hud_metadata_for_scenes(scenes: &[SceneSummary]) -> HudMetadata {
             decimals: BLOOM_STRENGTH_DECIMALS,
             suffix: String::new(),
         },
+        quality: quality_metadata(),
         shortcuts,
         help,
         initial_scene_id: default_scene_id(),
@@ -293,6 +295,16 @@ mod tests {
         assert_eq!(metadata.initial_paused, DEFAULT_PAUSED);
         assert_eq!(metadata.initial_show_orbits, DEFAULT_SHOW_ORBITS);
         assert_eq!(metadata.default_reduce_motion, DEFAULT_REDUCE_MOTION);
+
+        assert_eq!(metadata.quality.tiers.len(), 4);
+        assert_eq!(
+            metadata.quality.default_tier,
+            crate::sim::quality::DEFAULT_QUALITY_TIER
+        );
+        assert_eq!(
+            metadata.quality.coarse_pointer_tier,
+            crate::sim::quality::COARSE_POINTER_QUALITY_TIER
+        );
 
         let mut codes: Vec<&str> = metadata
             .shortcuts

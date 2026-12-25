@@ -11,10 +11,19 @@ use crate::sim::universe::{PlanetArchetype, PlanetDef};
 /// Grid resolution along each patch edge (interior vertices).
 /// With a 1-ring downward skirt on all 4 sides, each patch has (GRID_RES + 2)^2 vertices.
 pub const PATCH_GRID_RES: usize = 17;
+pub const MIN_PATCH_GRID_RES: usize = 9;
+#[cfg(test)]
 pub const PATCH_STRIDE: usize = PATCH_GRID_RES + 2;
+#[cfg(test)]
 pub const PATCH_VERTEX_COUNT: usize = PATCH_STRIDE * PATCH_STRIDE;
 /// Floats per vertex: pos_rel(3), normal(3), unit_dir(3), elevation(1), biome(1) = 11 floats.
 pub const FLOATS_PER_VERTEX: usize = 11;
+
+/// Number of `u16` triangle indices for a patch grid of `grid_res` interior vertices per edge.
+pub fn patch_index_count(grid_res: usize) -> usize {
+    let grid_res = grid_res.clamp(MIN_PATCH_GRID_RES, PATCH_GRID_RES);
+    (grid_res - 1) * (grid_res - 1) * 6
+}
 /// Max quadtree subdivision depth. Depth 11 gives ~3 km patch / 16 = ~190m vertex spacing on Earth-size,
 /// and depth 13 gives ~45m vertex spacing!
 pub const MAX_QUADTREE_DEPTH: u8 = 12;
@@ -252,16 +261,29 @@ pub(crate) enum QuadAction {
     Merge,
 }
 
+#[cfg(test)]
 pub(crate) fn quadtree_action(
     depth: u8,
     size: f64,
     visible_hemisphere: bool,
     dist: f64,
 ) -> QuadAction {
+    quadtree_action_with_max_depth(depth, size, visible_hemisphere, dist, MAX_QUADTREE_DEPTH)
+}
+
+/// Quadtree LOD decision with a quality-selected maximum depth (clamped to `MAX_QUADTREE_DEPTH`).
+pub(crate) fn quadtree_action_with_max_depth(
+    depth: u8,
+    size: f64,
+    visible_hemisphere: bool,
+    dist: f64,
+    max_depth: u8,
+) -> QuadAction {
+    let max_depth = max_depth.min(MAX_QUADTREE_DEPTH);
     let split_threshold = size * 3.15;
     let merge_threshold = size * 3.85;
 
-    if depth < MAX_QUADTREE_DEPTH && visible_hemisphere && dist < split_threshold {
+    if depth < max_depth && visible_hemisphere && dist < split_threshold {
         QuadAction::Split
     } else if !visible_hemisphere || dist > merge_threshold {
         QuadAction::Merge
@@ -271,7 +293,7 @@ pub(crate) fn quadtree_action(
 }
 
 /// Generate vertices (with finite-difference normals & downward seam-hiding skirts)
-/// in `f64` and convert them to patch-local `f32` offsets for GPU upload.
+/// in `f64` and convert them to patch-local `f32` offsets for GPU upload at full patch detail.
 ///
 /// This is the CPU-side height/field evaluation; `render::terrain` owns WebGL uploads.
 pub fn build_patch_vertices(
@@ -282,19 +304,47 @@ pub fn build_patch_vertices(
     center_local: DVec3,
     planet: &PlanetDef,
 ) -> Vec<f32> {
-    let mut vertices = vec![0.0_f32; PATCH_VERTEX_COUNT * FLOATS_PER_VERTEX];
-    let step = size / ((PATCH_GRID_RES - 1) as f64);
+    build_patch_vertices_with_res(
+        face,
+        u_min,
+        v_min,
+        size,
+        center_local,
+        planet,
+        PATCH_GRID_RES,
+    )
+}
+
+/// Generate a quadtree patch vertex buffer at a quality-selected grid resolution.
+///
+/// `grid_res` is clamped to `MIN_PATCH_GRID_RES..=PATCH_GRID_RES`; full detail (17) is
+/// byte-for-byte identical to the authored full-resolution path.
+#[allow(clippy::too_many_arguments)]
+pub fn build_patch_vertices_with_res(
+    face: u8,
+    u_min: f64,
+    v_min: f64,
+    size: f64,
+    center_local: DVec3,
+    planet: &PlanetDef,
+    grid_res: usize,
+) -> Vec<f32> {
+    let grid_res = grid_res.clamp(MIN_PATCH_GRID_RES, PATCH_GRID_RES);
+    let stride = grid_res + 2;
+    let vertex_count = stride * stride;
+    let mut vertices = vec![0.0_f32; vertex_count * FLOATS_PER_VERTEX];
+    let step = size / ((grid_res - 1) as f64);
     let skirt_depth = (size * 0.045).clamp(0.00015, 0.03);
     let eps = (step * 0.25).max(1e-7);
 
-    for gy in 0..PATCH_STRIDE {
-        let is_skirt_y = gy == 0 || gy == PATCH_STRIDE - 1;
-        let iy = gy.saturating_sub(1).min(PATCH_GRID_RES - 1);
+    for gy in 0..stride {
+        let is_skirt_y = gy == 0 || gy == stride - 1;
+        let iy = gy.saturating_sub(1).min(grid_res - 1);
         let v = v_min + (iy as f64) * step;
 
-        for gx in 0..PATCH_STRIDE {
-            let is_skirt_x = gx == 0 || gx == PATCH_STRIDE - 1;
-            let ix = gx.saturating_sub(1).min(PATCH_GRID_RES - 1);
+        for gx in 0..stride {
+            let is_skirt_x = gx == 0 || gx == stride - 1;
+            let ix = gx.saturating_sub(1).min(grid_res - 1);
             let u = u_min + (ix as f64) * step;
 
             let unit_dir = cube_uv_to_sphere(face, u, v);
@@ -346,7 +396,7 @@ pub fn build_patch_vertices(
 
             let rel = pos - center_local;
 
-            let base = (gy * PATCH_STRIDE + gx) * FLOATS_PER_VERTEX;
+            let base = (gy * stride + gx) * FLOATS_PER_VERTEX;
             vertices[base] = rel.x as f32;
             vertices[base + 1] = rel.y as f32;
             vertices[base + 2] = rel.z as f32;
@@ -631,8 +681,102 @@ mod tests {
             quadtree_action(MAX_QUADTREE_DEPTH, 1.0, true, 0.0),
             QuadAction::Keep
         );
+        // Quality tiers can cap subdivision below the global ceiling.
+        assert_eq!(
+            quadtree_action_with_max_depth(8, 1.0, true, 0.0, 8),
+            QuadAction::Keep
+        );
+        assert_eq!(
+            quadtree_action_with_max_depth(7, 1.0, true, 0.0, 8),
+            QuadAction::Split
+        );
         // A full-depth patch edge is still much smaller than the planet radius.
         let patch_edge = 2.0_f64 / 2.0_f64.powi(MAX_QUADTREE_DEPTH as i32);
         assert!(patch_edge > 0.0 && patch_edge < 0.01);
+    }
+
+    #[test]
+    fn quality_patch_resolution_scales_vertices_and_indices_while_full_matches_default() {
+        let planet = planet_with_archetype(PlanetArchetype::Terran);
+        let full = build_patch_vertices(0, -1.0, -1.0, 2.0, DVec3::new(0.0, 0.0, 1.0), planet);
+        let explicit_full = build_patch_vertices_with_res(
+            0,
+            -1.0,
+            -1.0,
+            2.0,
+            DVec3::new(0.0, 0.0, 1.0),
+            planet,
+            PATCH_GRID_RES,
+        );
+        assert_eq!(full, explicit_full);
+        assert_eq!(full.len(), PATCH_VERTEX_COUNT * FLOATS_PER_VERTEX);
+
+        let lean = build_patch_vertices_with_res(
+            0,
+            -1.0,
+            -1.0,
+            2.0,
+            DVec3::new(0.0, 0.0, 1.0),
+            planet,
+            MIN_PATCH_GRID_RES,
+        );
+        let lean_stride = MIN_PATCH_GRID_RES + 2;
+        assert_eq!(lean.len(), lean_stride * lean_stride * FLOATS_PER_VERTEX);
+        assert!(lean.len() * 2 < full.len());
+        assert!(lean.iter().all(|value| value.is_finite()));
+        assert_eq!(
+            patch_index_count(MIN_PATCH_GRID_RES),
+            (MIN_PATCH_GRID_RES - 1) * (MIN_PATCH_GRID_RES - 1) * 6
+        );
+        assert!(patch_index_count(MIN_PATCH_GRID_RES) * 3 < patch_index_count(PATCH_GRID_RES));
+        assert_eq!(patch_index_count(1), patch_index_count(MIN_PATCH_GRID_RES));
+        assert_eq!(patch_index_count(99), patch_index_count(PATCH_GRID_RES));
+        // Clamping keeps low/high requests within the authored range.
+        let tiny =
+            build_patch_vertices_with_res(0, -1.0, -1.0, 2.0, DVec3::new(0.0, 0.0, 1.0), planet, 2);
+        assert_eq!(tiny.len(), lean.len());
+        let huge = build_patch_vertices_with_res(
+            0,
+            -1.0,
+            -1.0,
+            2.0,
+            DVec3::new(0.0, 0.0, 1.0),
+            planet,
+            200,
+        );
+        assert_eq!(huge.len(), full.len());
+    }
+
+    /// Manual CPU benchmark for quality patch-resolution build cost.
+    /// Run: `cargo test --release -p galaxy-sim quality_patch_build_benchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual benchmark; run with --release and --ignored --nocapture"]
+    fn quality_patch_build_benchmark() {
+        let planet = planet_with_archetype(PlanetArchetype::Terran);
+        let iterations = 20;
+        for grid_res in [MIN_PATCH_GRID_RES, 13, PATCH_GRID_RES] {
+            let mut total = std::time::Duration::ZERO;
+            let mut vertex_count = 0usize;
+            for _ in 0..iterations {
+                let start = std::time::Instant::now();
+                let vertices = std::hint::black_box(build_patch_vertices_with_res(
+                    0,
+                    -1.0,
+                    -1.0,
+                    2.0,
+                    DVec3::ZERO,
+                    planet,
+                    grid_res,
+                ));
+                total += start.elapsed();
+                vertex_count = vertices.len() / FLOATS_PER_VERTEX;
+            }
+            let per_patch_ms = total.as_secs_f64() * 1000.0 / iterations as f64;
+            println!(
+                "grid_res={grid_res} vertices={vertex_count} indices={} per_patch_ms={per_patch_ms:.3} six_root_ms={:.3}",
+                patch_index_count(grid_res),
+                per_patch_ms * 6.0
+            );
+        }
     }
 }

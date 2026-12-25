@@ -14,6 +14,7 @@
 pub mod bridge;
 pub mod frame;
 pub mod math;
+pub mod quality;
 pub mod scale;
 pub mod terrain;
 pub mod time;

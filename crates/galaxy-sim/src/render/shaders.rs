@@ -357,4 +357,25 @@ mod tests {
         assert_eq!(BLOOM_BRIGHT_FS.matches("0.2126").count(), 1);
         assert_eq!(COMPOSITE_FS.matches("const float a = 2.51").count(), 1);
     }
+
+    #[test]
+    fn quality_detail_and_point_clamp_uniform_hooks_are_wired() {
+        assert!(TERRAIN_FS.contains("uniform float uTerrainDetail;"));
+        assert!(TERRAIN_FS.contains("uniform float uTerrainBump;"));
+        assert!(TERRAIN_FS.contains("clamp(uTerrainDetail"));
+        assert!(TERRAIN_FS.contains("if (uTerrainBump > 0.5"));
+        assert!(SKY_DOME_FS.contains("uniform float uSkyDetail;"));
+        assert!(SKY_DOME_FS.contains("clamp(uSkyDetail"));
+        assert!(GALAXY_STAR_VS.contains("uniform float uPointClamp;"));
+        assert!(GALAXY_STAR_VS.contains("clamp(ps, 1.0, uPointClamp)"));
+        assert!(GALAXY_NEBULA_VS.contains("uniform float uPointScale;"));
+        assert!(GALAXY_NEBULA_VS.contains("uniform float uPointClamp;"));
+        assert!(GALAXY_NEBULA_VS.contains("clamp(ps, 4.0, uPointClamp)"));
+        assert!(SKY_STAR_VS.contains("uniform float uPointClamp;"));
+        assert!(SKY_STAR_VS.contains("clamp(aSize * 1.65, 1.1, uPointClamp)"));
+        // Full detail (1.0) must resolve to the authored 4-octave count.
+        for source in [TERRAIN_FS, SKY_DOME_FS] {
+            assert!(source.contains("* 3.0 + 0.5"));
+        }
+    }
 }

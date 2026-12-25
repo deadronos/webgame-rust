@@ -8,12 +8,14 @@ uniform vec3 uSunsetColor;
 uniform float uAtmoBlend;     // 0 in space, 1 at planet surface
 uniform float uAtmoDensity;
 uniform float uGalaxyBgFade;  // subtle Milky Way band visibility in system view
+uniform float uSkyDetail;     // 0..1 quality detail -> 1..4 FBM octaves (1 = authored look)
 
 out vec4 fragColor;
 
-// Per-material FBM parameters: 4 octaves, 2.07 lacunarity, fixed axis offset.
+// Per-material FBM parameters: 4 octaves at full detail, 2.07 lacunarity, fixed axis offset.
 float fbm3(vec3 p) {
-    return fbmCore(p, 4, 2.07, vec3(13.1, 7.7, -5.3), 0.0);
+    int octaves = 1 + int(floor(clamp(uSkyDetail, 0.0, 1.0) * 3.0 + 0.5));
+    return fbmCore(p, octaves, 2.07, vec3(13.1, 7.7, -5.3), 0.0);
 }
 
 void main() {

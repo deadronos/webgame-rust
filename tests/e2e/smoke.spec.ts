@@ -208,6 +208,48 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await expect(page.locator("#out-bloom")).toHaveText("0.80");
+
+  // Quality tiers: switch to Performance, confirm telemetry-driven UI + rendering, then reload
+  // and confirm the persisted preference restores without layout/control drift.
+  const qualityButtons = page.locator("#quality-tiers .quality-tier-btn");
+  await expect(qualityButtons).toHaveCount(4);
+  await expect(page.locator("#quality-tiers [data-quality='2']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#out-quality")).toContainText("High");
+  await expect(page.locator("#quality-status")).toContainText("render scale");
+  await expect(page.locator("#quality-status")).toContainText("budget");
+
+  await page.locator("#quality-tiers [data-quality='0']").click();
+  await expect(page.locator("#quality-tiers [data-quality='0']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#out-quality")).toContainText("Performance");
+  await expect(page.locator("#a11y-status")).toHaveText("Quality set to Performance");
+  await expectRenderedCanvas(page, "performance quality tier");
+  await page.locator("#controls-dialog .icon-close").click();
+  await expect(page.locator("#controls-dialog")).toBeHidden();
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator("#error-banner")).toBeHidden();
+  await expect(page.locator("#metric-altitude")).not.toHaveText("—", { timeout: 15_000 });
+  await page.locator("#btn-settings").click();
+  await expect(page.locator("#controls-dialog")).toBeVisible();
+  await expect(page.locator("#quality-tiers [data-quality='0']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#out-quality")).toContainText("Performance");
+  await expect(page.locator("#quality-status")).toContainText("render scale");
+  await expectRenderedCanvas(page, "persisted performance tier after reload");
+  await page.locator("#quality-tiers [data-quality='2']").click();
+  await expect(page.locator("#quality-tiers [data-quality='2']")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("#out-quality")).toContainText("High");
   await page.locator("#controls-dialog .icon-close").click();
   await expect(page.locator("#controls-dialog")).toBeHidden();
 
