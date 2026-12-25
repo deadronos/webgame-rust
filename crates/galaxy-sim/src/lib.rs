@@ -15,6 +15,8 @@ use crate::render::Renderer;
 use crate::sim::bridge::{
     ZoomPreset, clamp_bloom_strength, clamp_time_scale, zoom_preset_summaries,
 };
+use crate::sim::quality::QualityTier;
+use crate::sim::time::sanitize_frame_dt;
 use crate::sim::universe::GalaxyUniverse;
 
 #[cfg(test)]
@@ -81,6 +83,10 @@ impl GalaxyEngine {
     /// monotonic world simulation delta (`0` when paused, otherwise `wall_dt * time_scale`) and
     /// steps the world/camera deterministically in bounded substeps.
     pub fn tick(&mut self, wall_dt_seconds: f64) -> Result<(), JsValue> {
+        let wall_dt = sanitize_frame_dt(wall_dt_seconds);
+        if wall_dt > 0.0 {
+            self.renderer.record_frame_time_ms(wall_dt * 1000.0);
+        }
         self.camera.step(wall_dt_seconds, &self.universe);
         let frame = self.camera.build_render_frame(self.width, self.height);
         self.renderer
@@ -111,12 +117,15 @@ impl GalaxyEngine {
         serde_wasm_bindgen::to_value(&hud_metadata()).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Return live telemetry for the HUD (altitude, scale regime, active LOD patches, target info).
+    /// Return live telemetry for the HUD (altitude, scale regime, active LOD patches, target info,
+    /// and live quality/render-scale/adaptive state).
     pub fn get_telemetry(&self) -> Result<JsValue, JsValue> {
-        let t = self.camera.telemetry(
+        let quality = self.renderer.quality_status();
+        let t = self.camera.telemetry_with_render(
             &self.universe,
             self.renderer.active_patches,
             self.renderer.max_lod_depth,
+            &quality,
         );
         serde_wasm_bindgen::to_value(&t).map_err(|e| JsValue::from_str(&e.to_string()))
     }
@@ -209,6 +218,14 @@ impl GalaxyEngine {
     pub fn set_reduce_motion(&mut self, reduce: bool) {
         self.camera.set_reduce_motion(reduce);
     }
+
+    /// Select a render quality tier by level (`0` Performance, `1` Balanced, `2` High, `3` Ultra).
+    /// Rejects out-of-range levels; resets adaptive scaling and rebuilds tier-dependent GPU caches.
+    pub fn set_quality_tier(&mut self, level: u32) -> Result<(), JsValue> {
+        let tier = validate_quality_level(level).map_err(|e| JsValue::from_str(&e))?;
+        self.renderer.set_quality_tier(tier);
+        Ok(())
+    }
 }
 
 fn validate_body_indices(
@@ -249,6 +266,11 @@ fn validate_zoom_level(level: u32) -> Result<ZoomPreset, String> {
         .ok_or_else(|| format!("Invalid zoom preset level {level} (expected 0..=3)"))
 }
 
+fn validate_quality_level(level: u32) -> Result<QualityTier, String> {
+    QualityTier::from_level(level)
+        .ok_or_else(|| format!("Invalid quality tier level {level} (expected 0..=3)"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +283,16 @@ mod tests {
         assert_eq!(validate_zoom_level(0), Ok(ZoomPreset::Surface));
         assert_eq!(validate_zoom_level(3), Ok(ZoomPreset::Galaxy));
         assert!(validate_zoom_level(4).is_err());
+    }
+
+    #[test]
+    fn bridge_commands_validate_quality_tier_levels() {
+        assert_eq!(validate_quality_level(0), Ok(QualityTier::Performance));
+        assert_eq!(validate_quality_level(1), Ok(QualityTier::Balanced));
+        assert_eq!(validate_quality_level(2), Ok(QualityTier::High));
+        assert_eq!(validate_quality_level(3), Ok(QualityTier::Ultra));
+        assert!(validate_quality_level(4).is_err());
+        assert!(validate_quality_level(u32::MAX).is_err());
     }
 
     #[test]

@@ -398,6 +398,109 @@ describe("FlightDeckHud controls", () => {
     expect(byId("out-bloom").textContent).toBe("0.80");
   });
 
+  it("renders quality tiers, adaptive status, and issues quality commands from metadata", () => {
+    const { hud, calls, sync } = setup();
+
+    const qualityButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>("#quality-tiers .quality-tier-btn"),
+    );
+    expect(qualityButtons.map((button) => button.textContent)).toEqual([
+      "Performance",
+      "Balanced",
+      "High",
+      "Ultra",
+    ]);
+    expect(qualityButtons.map((button) => button.dataset["quality"])).toEqual(["0", "1", "2", "3"]);
+    expect(qualityButtons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "false",
+      "true",
+      "false",
+    ]);
+    expect(byId("out-quality").textContent).toBe("High · 100%");
+    const initialStatus = byId("quality-status").textContent ?? "";
+    expect(initialStatus).toContain("Adaptive steady");
+    expect(initialStatus).toContain("100% render scale");
+    expect(initialStatus).toContain("16.7 ms budget");
+    expect(initialStatus).toContain("HDR");
+
+    qualityButtons[0]?.click();
+    expect(calls.setQualityTier).toEqual([0]);
+    expect(byId("a11y-status").textContent).toBe("Quality set to Performance");
+    // Pressed state only updates from the authoritative telemetry snapshot.
+    expect(qualityButtons[0]?.getAttribute("aria-pressed")).toBe("false");
+    sync();
+    expect(qualityButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(qualityButtons[2]?.getAttribute("aria-pressed")).toBe("false");
+    expect(byId("out-quality").textContent).toBe("Performance · 62%");
+
+    hud.updateTelemetry(
+      makeTelemetry({
+        quality_tier: "performance",
+        render_scale: 0.42,
+        adaptive_scale: 0.68,
+        adaptive_state: "throttled",
+        frame_time_ms: 22.5,
+        hdr_enabled: false,
+        max_texture_size: 2048,
+      }),
+    );
+    expect(byId("out-quality").textContent).toBe("Performance · 42%");
+    const throttledStatus = byId("quality-status").textContent ?? "";
+    expect(throttledStatus).toContain("Adaptive throttled (68%)");
+    expect(throttledStatus).toContain("42% render scale");
+    expect(throttledStatus).toContain("22.5 ms / 16.7 ms budget");
+    expect(throttledStatus).toContain("LDR fallback");
+
+    hud.updateTelemetry(
+      makeTelemetry({
+        quality_tier: "ultra",
+        adaptive_scale: 0.82,
+        adaptive_state: "recovering",
+      }),
+    );
+    expect(byId("out-quality").textContent).toBe("Ultra · 100%");
+    expect(byId("quality-status").textContent).toContain("Adaptive restoring (82%)");
+  });
+
+  it("renders quality button labels and commands from metadata", () => {
+    loadIndexHtmlBody();
+    const metadata: HudMetadata = {
+      ...sampleHudMetadata,
+      quality: {
+        ...sampleHudMetadata.quality,
+        tiers: sampleHudMetadata.quality.tiers.map((tier) =>
+          tier.id === "balanced"
+            ? { ...tier, label: "Eco", announcement: "Switched to Eco mode" }
+            : tier,
+        ),
+        default_tier: "balanced",
+      },
+    };
+    const { client, calls } = createFakeHudClient({
+      metadata,
+      telemetry: makeTelemetry({ quality_tier: "balanced" }),
+    });
+    const hud = new FlightDeckHud(client);
+    expect(hud).toBeInstanceOf(FlightDeckHud);
+
+    const buttons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>("#quality-tiers .quality-tier-btn"),
+    );
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Performance",
+      "Eco",
+      "High",
+      "Ultra",
+    ]);
+    expect(buttons[1]?.getAttribute("aria-pressed")).toBe("true");
+    expect(byId("out-quality").textContent).toBe("Eco · 100%");
+
+    buttons[3]?.click();
+    expect(calls.setQualityTier).toEqual([3]);
+    expect(byId("a11y-status").textContent).toBe("Quality set to Ultra");
+  });
+
   it("warps from atlas actions and closes popovers safely", () => {
     const { hud, calls } = setup();
     void hud;

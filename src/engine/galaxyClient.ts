@@ -9,6 +9,8 @@ import {
 } from "./bridge.ts";
 import type {
   HudMetadata,
+  QualityTierLevel,
+  QualityTierSummary,
   SceneSummary,
   SystemSummary,
   TelemetrySnapshot,
@@ -18,6 +20,11 @@ import type {
 import { hasKeyBit, KeyMaskState, type KeyMaskChange } from "./keyState.ts";
 import { hasShortcutModifier, shouldHandleGameKeydown } from "./keyboardScope.ts";
 import { PointerTracker } from "./pointerTracker.ts";
+import {
+  findQualityTierByLevel,
+  persistQualityTier,
+  resolveInitialQualityTier,
+} from "./qualityPreferences.ts";
 
 const CONTEXT_RESTORE_TIMEOUT_MS = 10_000;
 
@@ -66,10 +73,18 @@ export class GalaxyClient {
   private disposed = false;
   private contextLost = false;
 
+  // Mirrors of engine-authoritative quality metadata for canvas DPR sizing, persistence, and
+  // context-loss recovery. The engine remains authoritative for the active tier/telemetry.
+  private qualityMetadata: HudMetadata["quality"];
+  private qualityDprCap: number;
+  private currentQualityLevel: QualityTierLevel;
+
   private constructor(
     canvas: HTMLCanvasElement,
     engine: GalaxyEngine,
     options: GalaxyClientOptions,
+    metadata: HudMetadata,
+    initialQuality: QualityTierSummary,
   ) {
     this.canvas = canvas;
     this.engine = engine;
@@ -79,6 +94,9 @@ export class GalaxyClient {
     this.onContextLost = options.onContextLost;
     this.onContextRestored = options.onContextRestored;
     this.reduceMotion = options.reduceMotion ?? false;
+    this.qualityMetadata = metadata.quality;
+    this.qualityDprCap = initialQuality.dpr_cap;
+    this.currentQualityLevel = initialQuality.level;
 
     try {
       this.engine.set_reduce_motion(this.reduceMotion);
@@ -97,7 +115,11 @@ export class GalaxyClient {
     const engine = new GalaxyEngine(options.canvas);
     let client: GalaxyClient | null = null;
     try {
-      client = new GalaxyClient(options.canvas, engine, options);
+      const metadata = decodeHudMetadata(engine.get_hud_metadata());
+      // Persisted user tier wins; otherwise coarse-pointer/default capability defaults from metadata.
+      const initialQuality = resolveInitialQualityTier(metadata.quality);
+      engine.set_quality_tier(initialQuality.level);
+      client = new GalaxyClient(options.canvas, engine, options, metadata, initialQuality);
       client.start();
       return client;
     } catch (err: unknown) {
@@ -174,6 +196,19 @@ export class GalaxyClient {
     const engine = this.requireEngine();
     engine.set_reduce_motion(reduce);
     this.reduceMotion = reduce;
+  }
+
+  public setQualityTier(level: QualityTierLevel): void {
+    const engine = this.requireEngine();
+    engine.set_quality_tier(level);
+    const tier = findQualityTierByLevel(this.qualityMetadata, level);
+    if (!tier) return;
+    this.currentQualityLevel = tier.level;
+    persistQualityTier(this.qualityMetadata, tier.id);
+    if (tier.dpr_cap !== this.qualityDprCap) {
+      this.qualityDprCap = tier.dpr_cap;
+      this.syncCanvasSize();
+    }
   }
 
   public dispose(): void {
@@ -348,7 +383,7 @@ export class GalaxyClient {
   }
 
   private syncCanvasSize(): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.qualityDprCap);
     const width = Math.max(2, Math.floor(this.canvas.clientWidth * dpr));
     const height = Math.max(2, Math.floor(this.canvas.clientHeight * dpr));
     if (this.canvas.width !== width || this.canvas.height !== height) {
@@ -513,20 +548,37 @@ export class GalaxyClient {
 
     if (this.disposed) return;
 
+    let restoredEngine: GalaxyEngine | null = null;
     try {
-      const restoredEngine = new GalaxyEngine(this.canvas);
+      restoredEngine = new GalaxyEngine(this.canvas);
       if (this.disposed) {
         restoredEngine.free();
         return;
       }
+      const metadata = decodeHudMetadata(restoredEngine.get_hud_metadata());
+      const restoredTier =
+        findQualityTierByLevel(metadata.quality, this.currentQualityLevel) ??
+        resolveInitialQualityTier(metadata.quality);
+      restoredEngine.set_quality_tier(restoredTier.level);
+      this.qualityMetadata = metadata.quality;
+      this.currentQualityLevel = restoredTier.level;
+      this.qualityDprCap = restoredTier.dpr_cap;
       this.engine = restoredEngine;
-      restoredEngine.set_reduce_motion(this.reduceMotion);
+      restoredEngine = null;
+      this.engine.set_reduce_motion(this.reduceMotion);
       this.syncCanvasSize();
       this.contextLost = false;
       this.lastTelemetryTime = 0;
       this.start();
       this.notifyLifecycle(this.onContextRestored, "context restored");
     } catch (err: unknown) {
+      if (restoredEngine) {
+        try {
+          restoredEngine.free();
+        } catch (freeErr: unknown) {
+          console.warn("Aether: failed to free restored engine after init error:", freeErr);
+        }
+      }
       const error = normalizeError(err);
       this.contextLost = true;
       this.reportError(new Error(`Unable to restore WebGL context: ${error.message}`));

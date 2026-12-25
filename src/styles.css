@@ -731,7 +731,8 @@ body {
   gap: 6px;
 }
 
-.control-group label {
+.control-group label,
+.control-group .control-label {
   display: flex;
   justify-content: space-between;
   gap: 10px;
@@ -771,6 +772,46 @@ body {
   font-size: 0.82rem;
   line-height: 1.5;
   color: var(--text-secondary);
+}
+
+.quality-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quality-tier-btn {
+  flex: 1 1 auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 186, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.quality-tier-btn:hover,
+.quality-tier-btn:focus-visible {
+  color: var(--text-primary);
+  border-color: rgba(148, 186, 255, 0.55);
+}
+
+.quality-tier-btn[aria-pressed="true"] {
+  color: var(--text-primary);
+  border-color: var(--accent-cyan);
+  background: rgba(80, 200, 255, 0.14);
+}
+
+.quality-tier-btn[aria-pressed="true"]::before {
+  content: "✓";
+  margin-right: 0.3em;
+  font-weight: 700;
+}
+
+#quality-status {
+  min-height: 2.1rem;
 }
 
 .keybind-grid {

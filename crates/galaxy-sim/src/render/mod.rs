@@ -19,6 +19,9 @@ use self::resources::{PostProcessTargets, RingMeshCache};
 use self::terrain::PlanetQuadtree;
 use crate::sim::frame::RenderFrame;
 use crate::sim::math::smoothstep;
+use crate::sim::quality::{
+    QualitySettings, QualityTier, RenderCapabilities, RenderQualityStatus, scaled_draw_count,
+};
 use crate::sim::scale::{self, ScaleSample};
 use crate::sim::transform::planet_rotation_pair;
 use crate::sim::universe::{GalaxyUniverse, PlanetArchetype, PlanetDef, StarSystem};
@@ -32,7 +35,8 @@ mod terrain;
 pub struct Renderer {
     gl: Gl,
     state: GlState,
-    use_hdr_float: bool,
+    capabilities: RenderCapabilities,
+    quality: QualitySettings,
 
     prog_galaxy_star: Program,
     prog_galaxy_nebula: Program,
@@ -70,12 +74,18 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gl: Gl, universe: &GalaxyUniverse) -> Result<Self, String> {
-        // Enable RGBA16F render targets if supported
-        let use_hdr_float = gl
+        // Detect device capabilities explicitly: float render targets enable the HDR path;
+        // otherwise the renderer uses the RGBA8 LDR fallback. MAX_TEXTURE_SIZE bounds targets.
+        let float_render_targets = gl
             .get_extension("EXT_color_buffer_float")
             .ok()
             .flatten()
             .is_some();
+        let max_texture_size = gl
+            .get_parameter(Gl::MAX_TEXTURE_SIZE)
+            .ok()
+            .and_then(|value| value.as_f64());
+        let capabilities = RenderCapabilities::detect(max_texture_size, float_render_targets);
 
         let prog_galaxy_star =
             Program::compile(&gl, shaders::GALAXY_STAR_VS, shaders::GALAXY_STAR_FS)?;
@@ -111,7 +121,8 @@ impl Renderer {
         Ok(Self {
             gl: gl.clone(),
             state: GlState::new(&gl),
-            use_hdr_float,
+            capabilities,
+            quality: QualitySettings::new(),
             prog_galaxy_star,
             prog_galaxy_nebula,
             prog_sky_dome,
@@ -181,19 +192,59 @@ impl Renderer {
         self.empty_vao.destroy();
     }
 
-    fn ensure_targets(&mut self, width: i32, height: i32) -> Result<(), String> {
+    /// Select a quality tier. Tier-dependent GPU caches (the focused-planet quadtree) are
+    /// destroyed via RAII so the next frame rebuilds them with the new resolution/budgets.
+    pub fn set_quality_tier(&mut self, tier: QualityTier) {
+        if self.quality.set_tier(tier)
+            && let Some(mut quadtree) = self.quadtree.take()
+        {
+            quadtree.destroy();
+        }
+    }
+
+    /// Feed one sanitized wall-clock frame interval into the adaptive quality controller.
+    pub fn record_frame_time_ms(&mut self, frame_ms: f64) {
+        self.quality.record_frame_ms(frame_ms);
+    }
+
+    /// Current quality tier, effective render scale, adaptive state, and detected capabilities.
+    pub fn quality_status(&self) -> RenderQualityStatus {
+        let effective = self.quality.effective_profile();
+        RenderQualityStatus {
+            tier: self.quality.tier(),
+            render_scale: effective.render_scale,
+            adaptive_scale: self.quality.adaptive_scale(),
+            adaptive_state: self.quality.adaptive_state(),
+            frame_time_ms: self.quality.smoothed_frame_ms(),
+            hdr_enabled: self.capabilities.hdr_enabled(),
+            max_texture_size: self.capabilities.max_texture_size,
+        }
+    }
+
+    fn ensure_targets(&mut self, width: i32, height: i32, bloom_scale: f64) -> Result<(), String> {
         let w = width.max(2);
         let h = height.max(2);
+        let bloom_scale = if bloom_scale.is_finite() {
+            bloom_scale.clamp(0.05, 1.0)
+        } else {
+            0.5
+        };
+        let (bloom_w, bloom_h) = self.capabilities.clamp_target_size(
+            ((w as f64) * bloom_scale).round() as i32,
+            ((h as f64) * bloom_scale).round() as i32,
+        );
         if let Some(t) = &self.targets
             && t.width == w
             && t.height == h
+            && t.bloom_w == bloom_w
+            && t.bloom_h == bloom_h
         {
             return Ok(());
         }
         // Dropping the previous targets releases their framebuffers, textures, and renderbuffer.
         self.targets = None;
 
-        let (internal_fmt, pixel_type) = if self.use_hdr_float {
+        let (internal_fmt, pixel_type) = if self.capabilities.float_render_targets {
             (Gl::RGBA16F as i32, Gl::HALF_FLOAT)
         } else {
             (Gl::RGBA8 as i32, Gl::UNSIGNED_BYTE)
@@ -210,8 +261,6 @@ impl Renderer {
         self.gl.bind_framebuffer(Gl::FRAMEBUFFER, None);
         complete?;
 
-        let bloom_w = (w / 2).max(2);
-        let bloom_h = (h / 2).max(2);
         let bloom_fbo_a = ColorFbo::new(
             &self.gl,
             bloom_w,
@@ -264,7 +313,11 @@ impl Renderer {
         body_positions: &mut Vec<DVec3>,
         planet_order: &mut Vec<(usize, f64)>,
     ) -> Result<(), String> {
-        self.ensure_targets(frame.width, frame.height)?;
+        let effective = self.quality.effective_profile();
+        let (render_w, render_h) =
+            self.capabilities
+                .scene_size(frame.width, frame.height, effective.render_scale);
+        self.ensure_targets(render_w, render_h, effective.bloom_scale)?;
 
         let system = &universe.systems[frame.system_index];
         let focused_planet = &system.planets[frame.planet_index];
@@ -309,10 +362,10 @@ impl Renderer {
             frame.cam_forward.as_vec3(),
             frame.cam_up.as_vec3(),
         );
-        let aspect = (frame.width.max(1) as f32) / (frame.height.max(1) as f32);
+        let aspect = (render_w.max(1) as f32) / (render_h.max(1) as f32);
         let fov = frame.fov_y_rad as f32;
 
-        // Bind offscreen HDR scene framebuffer
+        // Bind offscreen HDR/LDR scene framebuffer at the effective internal render size.
         {
             let scene_fbo = self
                 .targets
@@ -323,7 +376,7 @@ impl Renderer {
                 .raw();
             self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(scene_fbo));
         }
-        self.gl.viewport(0, 0, frame.width, frame.height);
+        self.gl.viewport(0, 0, render_w, render_h);
         self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
         self.gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
@@ -365,6 +418,8 @@ impl Renderer {
             "uGalaxyBgFade",
             (1.0 - galaxy_alpha * 0.85).max(0.1),
         );
+        self.prog_sky_dome
+            .set_f32(&self.gl, "uSkyDetail", effective.sky_detail as f32);
         self.empty_vao.bind();
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
@@ -383,7 +438,14 @@ impl Renderer {
             // Ornament clock: decorative sky-star twinkle continues while world time is paused.
             self.prog_sky_star
                 .set_f32(&self.gl, "uTime", frame.visual_time as f32);
-            self.sky_star_mesh.draw_arrays(Gl::POINTS, 0);
+            self.prog_sky_star
+                .set_f32(&self.gl, "uPointClamp", effective.sky_point_clamp);
+            let sky_star_count = scaled_draw_count(
+                self.sky_star_mesh.vertex_count(),
+                effective.sky_star_fraction,
+            );
+            self.sky_star_mesh
+                .draw_arrays_count(Gl::POINTS, 0, sky_star_count);
         }
 
         // 1C: Full 3D Spiral Galaxy (procedural stars + hero landmarks + nebulae) when zooming out of a star system!
@@ -403,10 +465,22 @@ impl Renderer {
             self.prog_galaxy_nebula
                 .set_vec3(&self.gl, "uCamPos", galaxy_cam_ly.as_vec3());
             self.prog_galaxy_nebula
-                .set_f32(&self.gl, "uViewportHeight", frame.height as f32);
+                .set_f32(&self.gl, "uViewportHeight", render_h as f32);
+            self.prog_galaxy_nebula.set_f32(
+                &self.gl,
+                "uPointScale",
+                effective.nebula_point_scale as f32,
+            );
+            self.prog_galaxy_nebula
+                .set_f32(&self.gl, "uPointClamp", effective.nebula_point_clamp);
             self.prog_galaxy_nebula
                 .set_f32(&self.gl, "uAlpha", galaxy_alpha);
-            self.galaxy_nebula_mesh.draw_arrays(Gl::POINTS, 0);
+            let nebula_count = scaled_draw_count(
+                self.galaxy_nebula_mesh.vertex_count(),
+                effective.nebula_fraction,
+            );
+            self.galaxy_nebula_mesh
+                .draw_arrays_count(Gl::POINTS, 0, nebula_count);
 
             // Procedural spiral galaxy stars plus hero-system landmark stars
             self.prog_galaxy_star.bind(&mut self.state);
@@ -417,14 +491,21 @@ impl Renderer {
             self.prog_galaxy_star.set_f32(
                 &self.gl,
                 "uPointScale",
-                (frame.height as f32 / 900.0).clamp(0.7, 2.2) * 3.1,
+                (render_h as f32 / 900.0).clamp(0.7, 2.2) * 3.1 * effective.point_scale as f32,
             );
+            self.prog_galaxy_star
+                .set_f32(&self.gl, "uPointClamp", effective.point_clamp);
             self.prog_galaxy_star
                 .set_f32(&self.gl, "uAlpha", galaxy_alpha);
             // Ornament clock: decorative galaxy-star twinkle continues while world time is paused.
             self.prog_galaxy_star
                 .set_f32(&self.gl, "uTime", frame.visual_time as f32);
-            self.galaxy_star_mesh.draw_arrays(Gl::POINTS, 0);
+            let star_count = scaled_draw_count(
+                self.galaxy_star_mesh.vertex_count(),
+                effective.star_fraction,
+            );
+            self.galaxy_star_mesh
+                .draw_arrays_count(Gl::POINTS, 0, star_count);
         }
 
         // =========================================================================
@@ -575,10 +656,12 @@ impl Renderer {
         // PASS 3: FOCUSED PLANET ULTRA-LOD f64 QUADTREE + CLOUDS + RINGS + ATMO HALO
         // =========================================================================
         if use_quadtree {
-            // Ensure quadtree matches current focused planet
+            // Ensure quadtree matches current focused planet and quality patch resolution
             let need_rebuild = match &self.quadtree {
                 Some(qt) => {
-                    qt.system_index != frame.system_index || qt.planet_index != frame.planet_index
+                    qt.system_index != frame.system_index
+                        || qt.planet_index != frame.planet_index
+                        || qt.grid_res() != effective.patch_grid_res
                 }
                 None => true,
             };
@@ -591,6 +674,7 @@ impl Renderer {
                     frame.system_index,
                     frame.planet_index,
                     focused_planet,
+                    effective.patch_grid_res,
                 )?);
             }
 
@@ -598,9 +682,15 @@ impl Renderer {
             // Camera position in planet-local (unrotated body-fixed) normalized coordinates
             let cam_body_local = rot_d.transpose() * frame.cam_rel_planet_radii;
 
-            // Update quadtree subdivision (up to 16 new patches/frame for rapid crisp mountain refinement!)
+            // Update quadtree within the tier's bounded patch-build budget and max depth.
             if let Some(qt) = &mut self.quadtree {
-                qt.update(&self.gl, focused_planet, cam_body_local, 16)?;
+                qt.update(
+                    &self.gl,
+                    focused_planet,
+                    cam_body_local,
+                    effective.max_patch_builds,
+                    effective.max_quadtree_depth,
+                )?;
             }
 
             // Ultra-tight depth buffer tuned to current altitude (zero z-fighting at 10m or 100,000km!)
@@ -704,6 +794,13 @@ impl Renderer {
                 .set_f32(&self.gl, "uRingOuter", focused_planet.ring_outer);
             self.prog_terrain
                 .set_f32(&self.gl, "uSeed", (focused_planet.seed % 10000) as f32);
+            self.prog_terrain
+                .set_f32(&self.gl, "uTerrainDetail", effective.terrain_detail as f32);
+            self.prog_terrain.set_f32(
+                &self.gl,
+                "uTerrainBump",
+                if effective.terrain_bump { 1.0 } else { 0.0 },
+            );
 
             if let Some(qt) = &mut self.quadtree {
                 let idx_count = qt.index_count();
@@ -779,6 +876,7 @@ impl Renderer {
         self.render_post_process(
             frame.width,
             frame.height,
+            effective.bloom_iterations,
             frame.bloom_strength,
             galaxy_alpha,
         );
@@ -1028,6 +1126,7 @@ impl Renderer {
         &mut self,
         width: i32,
         height: i32,
+        blur_iterations: u8,
         bloom_strength: f32,
         galaxy_alpha: f32,
     ) {
@@ -1053,10 +1152,10 @@ impl Renderer {
             .set_f32(&self.gl, "uThreshold", 0.72 - galaxy_alpha * 0.25);
         self.gl.draw_arrays(Gl::TRIANGLES, 0, 3);
 
-        // 2. Separable Gaussian blur (2 ping-pong passes)
+        // 2. Separable Gaussian blur (quality-controlled ping-pong iterations)
         self.prog_bloom_blur.bind(&mut self.state);
         self.prog_bloom_blur.set_i32(&self.gl, "uTex", 0);
-        for _ in 0..2 {
+        for _ in 0..blur_iterations.clamp(1, 3) {
             // Horizontal: A -> B
             self.gl
                 .bind_framebuffer(Gl::FRAMEBUFFER, Some(t.bloom_fbo_b.framebuffer.raw()));

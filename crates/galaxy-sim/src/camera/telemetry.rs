@@ -1,6 +1,7 @@
 //! Pure HUD telemetry formatting and velocity helpers (no WebGL dependency).
 
 use crate::sim::bridge::{FlightMode, TelemetrySnapshot};
+use crate::sim::quality::RenderQualityStatus;
 use crate::sim::scale::{self, ScaleRegime, ScaleSample};
 use crate::sim::terrain::surface_radius_norm;
 use crate::sim::transform::planet_rotation_mat3_d;
@@ -57,11 +58,27 @@ pub(super) fn format_speed_display(speed_km_s: f64, galactic_regime: bool) -> St
 }
 
 impl CameraController {
+    #[cfg(test)]
     pub fn telemetry(
         &self,
         universe: &GalaxyUniverse,
         active_patches: usize,
         max_lod_depth: u8,
+    ) -> TelemetrySnapshot {
+        self.telemetry_with_render(
+            universe,
+            active_patches,
+            max_lod_depth,
+            &RenderQualityStatus::steady_default(),
+        )
+    }
+
+    pub fn telemetry_with_render(
+        &self,
+        universe: &GalaxyUniverse,
+        active_patches: usize,
+        max_lod_depth: u8,
+        quality: &RenderQualityStatus,
     ) -> TelemetrySnapshot {
         let sys = &universe.systems[self.system_index];
         let planet = &sys.planets[self.planet_index];
@@ -155,9 +172,56 @@ impl CameraController {
             show_orbits: self.show_orbits,
             bloom_strength: f64::from(self.bloom_strength),
             reduce_motion: self.reduce_motion,
+            quality_tier: quality.tier,
+            render_scale: quality.render_scale,
+            adaptive_scale: quality.adaptive_scale,
+            adaptive_state: quality.adaptive_state,
+            frame_time_ms: quality.frame_time_ms,
+            hdr_enabled: quality.hdr_enabled,
+            max_texture_size: quality.max_texture_size,
             active_patches,
             max_lod_depth,
             zoom_progress,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::quality::{AdaptiveState, QualityTier};
+    use crate::test_universe;
+
+    #[test]
+    fn telemetry_carries_quality_render_scale_adaptive_and_hdr_state() {
+        let universe = test_universe();
+        let camera = CameraController::new();
+        let status = RenderQualityStatus {
+            tier: QualityTier::Performance,
+            render_scale: 0.42,
+            adaptive_scale: 0.68,
+            adaptive_state: AdaptiveState::Throttled,
+            frame_time_ms: 22.5,
+            hdr_enabled: false,
+            max_texture_size: 2048,
+        };
+        let snapshot = camera.telemetry_with_render(universe, 9, 4, &status);
+        assert_eq!(snapshot.quality_tier, QualityTier::Performance);
+        assert!((snapshot.render_scale - 0.42).abs() < 1e-12);
+        assert!((snapshot.adaptive_scale - 0.68).abs() < 1e-12);
+        assert_eq!(snapshot.adaptive_state, AdaptiveState::Throttled);
+        assert!((snapshot.frame_time_ms - 22.5).abs() < 1e-12);
+        assert!(!snapshot.hdr_enabled);
+        assert_eq!(snapshot.max_texture_size, 2048);
+        assert_eq!(snapshot.active_patches, 9);
+        assert_eq!(snapshot.max_lod_depth, 4);
+
+        let defaulted = camera.telemetry(universe, 0, 0);
+        assert_eq!(defaulted.quality_tier, QualityTier::High);
+        assert_eq!(defaulted.render_scale, 1.0);
+        assert_eq!(defaulted.adaptive_scale, 1.0);
+        assert_eq!(defaulted.adaptive_state, AdaptiveState::Steady);
+        assert!(defaulted.hdr_enabled);
+        assert_eq!(defaulted.max_texture_size, 2048);
     }
 }

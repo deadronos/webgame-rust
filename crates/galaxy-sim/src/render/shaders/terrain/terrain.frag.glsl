@@ -24,16 +24,19 @@ uniform float uHasRings;
 uniform float uRingInner;
 uniform float uRingOuter;
 uniform float uSeed;
+uniform float uTerrainDetail; // 0..1 quality detail -> 1..4 FBM octaves (1 = authored look)
+uniform float uTerrainBump;   // >0.5 evaluates finite-difference micro-normal relief
 
 out vec4 fragColor;
 
-// Per-material noise/FBM parameters: 4 octaves seeded by the planet seed.
+// Per-material noise/FBM parameters: up to 4 octaves seeded by the planet seed.
 float terrainNoise3(vec3 x) {
     return noise3Seed(x, uSeed * 0.00013);
 }
 
 float fbmMicro(vec3 p) {
-    return fbmCore(p, 4, 2.13, vec3(4.2, -3.1, 2.7), uSeed * 0.00013);
+    int octaves = 1 + int(floor(clamp(uTerrainDetail, 0.0, 1.0) * 3.0 + 0.5));
+    return fbmCore(p, octaves, 2.13, vec3(4.2, -3.1, 2.7), uSeed * 0.00013);
 }
 
 /// Shadow cast by planetary rings onto the planet's surface!
@@ -66,7 +69,7 @@ void main() {
     float micro1 = fbmMicro(vUnitDir * 140.0);
     float micro2 = fbmMicro(vUnitDir * 520.0);
     float micro = mix(micro1, micro2, smoothstep(0.28, 0.015, dist));
-    if (uHasOcean < 0.5 || vElevation >= 0.0) {
+    if (uTerrainBump > 0.5 && (uHasOcean < 0.5 || vElevation >= 0.0)) {
         float epsM = 0.0008;
         float mx = fbmMicro((vUnitDir + vec3(epsM, 0.0, 0.0)) * 240.0) - micro1;
         float my = fbmMicro((vUnitDir + vec3(0.0, epsM, 0.0)) * 240.0) - micro1;

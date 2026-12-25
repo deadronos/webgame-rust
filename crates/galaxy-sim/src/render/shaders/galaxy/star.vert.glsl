@@ -6,6 +6,7 @@ layout(location = 3) in float aBrightness;
 uniform mat4 uViewProj;
 uniform vec3 uCamPos;
 uniform float uPointScale;
+uniform float uPointClamp;
 uniform float uAlpha;
 uniform float uTime;
 
@@ -20,7 +21,7 @@ void main() {
 
     float dist = max(length(rel), 1.0);
     float ps = (aSize * uPointScale) / pow(dist * 0.000045 + 0.35, 0.72);
-    gl_PointSize = clamp(ps, 1.0, 26.0);
+    gl_PointSize = clamp(ps, 1.0, uPointClamp);
 
     float twinkle = 0.88 + 0.12 * sin(uTime * 2.4 + dot(aPos, vec3(0.013, 0.027, 0.019)));
     vColor = aColor;

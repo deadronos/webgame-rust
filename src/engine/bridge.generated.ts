@@ -29,7 +29,15 @@ export type HelpEntry = { keys: string, description: string, };
 
 export type SliderMetadata = { min: number, max: number, step: number, default_value: number, decimals: number, suffix: string, };
 
-export type HudMetadata = { time_scale: SliderMetadata, bloom_strength: SliderMetadata, shortcuts: Array<ShortcutBinding>, help: Array<HelpEntry>, initial_scene_id: number, initial_paused: boolean, initial_show_orbits: boolean, default_reduce_motion: boolean, };
+export type QualityTier = "performance" | "balanced" | "high" | "ultra";
 
-export type TelemetrySnapshot = { system_index: number, system_name: string, sector_name: string, planet_index: number, planet_name: string, planet_subtitle: string, planet_archetype: PlanetArchetype, planet_archetype_label: string, scale_regime: ScaleRegime, scale_regime_label: string, altitude_display: string, speed_display: string, mode: FlightMode, cinematic_id: number, selected_scene_id: number, cinematic_caption: string, time_scale: number, paused: boolean, show_orbits: boolean, bloom_strength: number, reduce_motion: boolean, active_patches: number, max_lod_depth: number, zoom_progress: number, };
+export type AdaptiveState = "steady" | "throttled" | "recovering";
+
+export type QualityTierSummary = { id: QualityTier, level: 0 | 1 | 2 | 3, label: string, description: string, announcement: string, dpr_cap: number, };
+
+export type QualityMetadata = { tiers: Array<QualityTierSummary>, default_tier: QualityTier, coarse_pointer_tier: QualityTier, storage_key: string, adaptive_budget_ms: number, adaptive_restore_ratio: number, };
+
+export type HudMetadata = { time_scale: SliderMetadata, bloom_strength: SliderMetadata, quality: QualityMetadata, shortcuts: Array<ShortcutBinding>, help: Array<HelpEntry>, initial_scene_id: number, initial_paused: boolean, initial_show_orbits: boolean, default_reduce_motion: boolean, };
+
+export type TelemetrySnapshot = { system_index: number, system_name: string, sector_name: string, planet_index: number, planet_name: string, planet_subtitle: string, planet_archetype: PlanetArchetype, planet_archetype_label: string, scale_regime: ScaleRegime, scale_regime_label: string, altitude_display: string, speed_display: string, mode: FlightMode, cinematic_id: number, selected_scene_id: number, cinematic_caption: string, time_scale: number, paused: boolean, show_orbits: boolean, bloom_strength: number, reduce_motion: boolean, quality_tier: QualityTier, render_scale: number, adaptive_scale: number, adaptive_state: AdaptiveState, frame_time_ms: number, hdr_enabled: boolean, max_texture_size: number, active_patches: number, max_lod_depth: number, zoom_progress: number, };
 
