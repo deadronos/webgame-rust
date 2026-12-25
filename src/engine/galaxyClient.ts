@@ -35,6 +35,8 @@ export interface GalaxyClientOptions {
   readonly onError?: (error: Error) => void;
   readonly onContextLost?: () => void;
   readonly onContextRestored?: () => void;
+  /** Initial reduced-motion preference applied before the first tick (defaults to false). */
+  readonly reduceMotion?: boolean;
 }
 
 /**
@@ -50,6 +52,7 @@ export class GalaxyClient {
   private readonly onError: ((error: Error) => void) | undefined;
   private readonly onContextLost: (() => void) | undefined;
   private readonly onContextRestored: (() => void) | undefined;
+  private reduceMotion: boolean;
 
   private readonly abortController = new AbortController();
   private readonly keyState = new KeyMaskState();
@@ -75,8 +78,10 @@ export class GalaxyClient {
     this.onError = options.onError;
     this.onContextLost = options.onContextLost;
     this.onContextRestored = options.onContextRestored;
+    this.reduceMotion = options.reduceMotion ?? false;
 
     try {
+      this.engine.set_reduce_motion(this.reduceMotion);
       this.syncCanvasSize();
       this.bindEvents();
     } catch (err: unknown) {
@@ -163,6 +168,12 @@ export class GalaxyClient {
 
   public setBloomStrength(strength: number): void {
     this.requireEngine().set_bloom_strength(strength);
+  }
+
+  public setReduceMotion(reduce: boolean): void {
+    const engine = this.requireEngine();
+    engine.set_reduce_motion(reduce);
+    this.reduceMotion = reduce;
   }
 
   public dispose(): void {
@@ -509,6 +520,7 @@ export class GalaxyClient {
         return;
       }
       this.engine = restoredEngine;
+      restoredEngine.set_reduce_motion(this.reduceMotion);
       this.syncCanvasSize();
       this.contextLost = false;
       this.lastTelemetryTime = 0;

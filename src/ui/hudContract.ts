@@ -28,6 +28,7 @@ export interface HudCommands {
   setPaused(paused: boolean): void;
   setShowOrbits(show: boolean): void;
   setBloomStrength(strength: number): void;
+  setReduceMotion(reduce: boolean): void;
 }
 
 export type HudClient = HudQueries & HudCommands;

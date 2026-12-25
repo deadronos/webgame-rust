@@ -1,8 +1,10 @@
 import type { HudCommandId, SceneSummary, TelemetrySnapshot } from "../engine/types.ts";
 import type { HudClient } from "./hudContract.ts";
+import { firstFocusableElement, focusElement, isFocusableElement } from "./focus.ts";
 import { renderAtlasView, type AtlasView } from "./views/atlasView.ts";
 import { bindControlsView, type ControlsView } from "./views/controlsView.ts";
 import { installToolbarFocusgroupFallback } from "./polyfills.ts";
+import { getSafeLocalStorage, writeStoredReduceMotion } from "./preferences.ts";
 import { renderSceneView, type SceneView } from "./views/sceneView.ts";
 import { renderStatus, renderTelemetry, type TelemetryElements } from "./views/telemetryView.ts";
 
@@ -24,8 +26,12 @@ export class FlightDeckHud {
   private disposed = false;
 
   private readonly statusEl = byId<HTMLParagraphElement>("a11y-status");
+  private readonly hudRoot = byId<HTMLDivElement>("hud-root");
+  private readonly restoreButton = byId<HTMLButtonElement>("hud-restore-btn");
+  private readonly hideHudButton = byId<HTMLButtonElement>("btn-hide-hud");
   private readonly atlasPopover = byId<HTMLElement>("atlas-popover");
   private readonly cinemaPopover = byId<HTMLElement>("cinema-popover");
+  private readonly controlsDialog = byId<HTMLDialogElement>("controls-dialog");
   private readonly telemetryElements: TelemetryElements = {
     regimeBadge: byId<HTMLSpanElement>("regime-badge"),
     targetTitle: byId<HTMLHeadingElement>("target-title"),
@@ -33,6 +39,7 @@ export class FlightDeckHud {
     metricAltitude: byId<HTMLElement>("metric-altitude"),
     metricSpeed: byId<HTMLElement>("metric-speed"),
     metricLod: byId<HTMLElement>("metric-lod"),
+    scaleTrack: byId<HTMLElement>("scale-track"),
     scaleFill: byId<HTMLDivElement>("scale-fill"),
     scaleThumb: byId<HTMLDivElement>("scale-thumb"),
     caption: byId<HTMLParagraphElement>("cinematic-caption"),
@@ -43,6 +50,9 @@ export class FlightDeckHud {
 
   // Purely ephemeral UI state: the engine owns all control values and shortcuts.
   private hudVisible = true;
+  private lastHudFocus: HTMLElement | null = null;
+  private readonly overlayOpeners = new WeakMap<HTMLElement, HTMLElement>();
+  private readonly openOverlays = new Set<HTMLElement>();
 
   public constructor(client: HudClient) {
     this.client = client;
@@ -99,6 +109,7 @@ export class FlightDeckHud {
           outTimeScale: byId<HTMLOutputElement>("out-timescale"),
           sliderBloom: byId<HTMLInputElement>("slider-bloom"),
           outBloom: byId<HTMLOutputElement>("out-bloom"),
+          toggleReduceMotion: byId<HTMLInputElement>("toggle-reduce-motion"),
           keybindGrid: byId<HTMLElement>("keybind-grid"),
         },
         zoomPresets,
@@ -110,10 +121,12 @@ export class FlightDeckHud {
           togglePause: () => this.togglePause(),
           toggleOrbits: () => this.toggleOrbits(),
           toggleHud: () => this.toggleHud(),
+          toggleReduceMotion: (enabled) => this.toggleReduceMotion(enabled),
           announce: (message) => this.announce(message),
         },
         this.abortController.signal,
       );
+      this.installOverlayFocus();
     } catch (err: unknown) {
       this.abortController.abort();
       throw err;
@@ -130,6 +143,7 @@ export class FlightDeckHud {
 
   public updateTelemetry(telemetry: TelemetrySnapshot): void {
     if (this.disposed) return;
+    document.documentElement.dataset.reduceMotion = String(telemetry.reduce_motion);
     renderTelemetry(this.telemetryElements, telemetry);
     this.controlsView.render(telemetry, this.hudVisible);
 
@@ -172,9 +186,12 @@ export class FlightDeckHud {
   }
 
   private launchScene(sceneId: number): void {
+    const reduceMotion = this.client.getTelemetry().reduce_motion;
     this.client.startCinematic(sceneId);
     const label = this.sceneById.get(sceneId)?.name ?? "Cinematic flyover";
-    this.announce(`Started cinematic: ${label}`);
+    this.announce(
+      reduceMotion ? `Opened calm scene view: ${label}` : `Started cinematic: ${label}`,
+    );
   }
 
   private toggleCinematic(): void {
@@ -213,17 +230,155 @@ export class FlightDeckHud {
   }
 
   private toggleHud(): void {
-    this.hudVisible = !this.hudVisible;
+    const nextVisible = !this.hudVisible;
+    if (!nextVisible) {
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && this.hudRoot.contains(active)) {
+        this.lastHudFocus = active;
+      }
+    }
+
+    this.hudVisible = nextVisible;
     this.controlsView.render(this.client.getTelemetry(), this.hudVisible);
+
+    if (!nextVisible) {
+      this.closeOverlaysForHudHide();
+      focusElement(this.restoreButton);
+      this.announce("Flight deck HUD hidden");
+    } else {
+      const target =
+        this.lastHudFocus && isFocusableElement(this.lastHudFocus)
+          ? this.lastHudFocus
+          : this.hideHudButton;
+      this.lastHudFocus = null;
+      focusElement(target);
+      this.announce("Flight deck HUD shown");
+    }
+  }
+
+  private toggleReduceMotion(enabled: boolean): void {
+    const previous = this.client.getTelemetry().reduce_motion;
+    this.client.setReduceMotion(enabled);
+    writeStoredReduceMotion(getSafeLocalStorage(), enabled);
+    if (previous !== enabled) {
+      this.announce(enabled ? "Camera motion reduced" : "Full camera motion enabled");
+    }
+  }
+
+  private installOverlayFocus(): void {
+    const { signal } = this.abortController;
+    this.bindPopoverFocus(this.atlasPopover, byId<HTMLButtonElement>("btn-atlas"), signal);
+    this.bindPopoverFocus(this.cinemaPopover, byId<HTMLButtonElement>("btn-scenes"), signal);
+    this.bindDialogFocus(this.controlsDialog, byId<HTMLButtonElement>("btn-settings"), signal);
+  }
+
+  private bindPopoverFocus(
+    popover: HTMLElement,
+    trigger: HTMLButtonElement,
+    signal: AbortSignal,
+  ): void {
+    this.overlayOpeners.set(popover, trigger);
+    trigger.addEventListener("click", () => this.overlayOpeners.set(popover, trigger), { signal });
+    popover.addEventListener(
+      "toggle",
+      (event) => {
+        const newState = (event as Event & { newState?: string }).newState;
+        if (newState === "open") {
+          this.openOverlays.add(popover);
+          const target = firstFocusableElement(popover);
+          if (target) focusElement(target);
+        } else if (newState === "closed") {
+          this.openOverlays.delete(popover);
+          this.restoreOverlayFocus(popover, this.overlayOpeners.get(popover));
+        }
+      },
+      { signal },
+    );
+  }
+
+  private bindDialogFocus(
+    dialog: HTMLDialogElement,
+    trigger: HTMLButtonElement,
+    signal: AbortSignal,
+  ): void {
+    this.overlayOpeners.set(dialog, trigger);
+    trigger.addEventListener("click", () => this.overlayOpeners.set(dialog, trigger), { signal });
+    const handleClosed = (): void => {
+      this.openOverlays.delete(dialog);
+      this.restoreOverlayFocus(dialog, this.overlayOpeners.get(dialog));
+    };
+    dialog.addEventListener(
+      "close",
+      () => {
+        handleClosed();
+      },
+      { signal },
+    );
+    dialog.addEventListener(
+      "toggle",
+      (event) => {
+        const newState = (event as Event & { newState?: string }).newState;
+        if (newState === "open") {
+          this.openOverlays.add(dialog);
+          const active = document.activeElement;
+          if (!(active instanceof HTMLElement) || !dialog.contains(active)) {
+            const target = firstFocusableElement(dialog);
+            if (target) focusElement(target);
+          }
+        } else if (newState === "closed") {
+          handleClosed();
+        }
+      },
+      { signal },
+    );
+  }
+
+  private restoreOverlayFocus(overlay: HTMLElement, opener: HTMLElement | undefined): void {
+    if (!opener || !isFocusableElement(opener)) return;
+    const active = document.activeElement;
+    const activeInsideOverlay = active instanceof Node && overlay.contains(active);
+    if (
+      active === null ||
+      active === document.body ||
+      active === document.documentElement ||
+      activeInsideOverlay
+    ) {
+      focusElement(opener);
+    }
+  }
+
+  private closeOverlaysForHudHide(): void {
+    this.hidePopoverSafe(this.atlasPopover);
+    this.hidePopoverSafe(this.cinemaPopover);
+    if (this.controlsDialog.open && typeof this.controlsDialog.close === "function") {
+      try {
+        this.controlsDialog.close();
+      } catch {
+        // Ignore if the dialog is already closing/closed
+      }
+    }
   }
 
   private hidePopoverSafe(el: HTMLElement): void {
+    const opener = this.overlayOpeners.get(el);
+    let wasOpen = this.openOverlays.has(el);
+    try {
+      wasOpen = wasOpen || el.matches(":popover-open");
+    } catch {
+      // Some test environments do not implement :popover-open; rely on toggle tracking.
+    }
+    let hid = false;
     if (typeof el.hidePopover === "function") {
       try {
         el.hidePopover();
+        hid = true;
       } catch {
         // Ignore if already closed
       }
+    }
+    this.openOverlays.delete(el);
+    if (wasOpen || hid) {
+      this.restoreOverlayFocus(el, opener);
     }
   }
 

@@ -26,6 +26,7 @@ const fake = vi.hoisted(() => {
     pausedCalls: boolean[];
     orbitsCalls: boolean[];
     bloomCalls: number[];
+    reduceMotionCalls: boolean[];
     freeCalls: number;
   }
 
@@ -50,6 +51,7 @@ const fake = vi.hoisted(() => {
     paused: false,
     show_orbits: true,
     bloom_strength: 0.42,
+    reduce_motion: false,
     active_patches: 6,
     max_lod_depth: 0,
     zoom_progress: 0.9,
@@ -82,6 +84,7 @@ const fake = vi.hoisted(() => {
     pausedCalls: boolean[] = [];
     orbitsCalls: boolean[] = [];
     bloomCalls: number[] = [];
+    reduceMotionCalls: boolean[] = [];
     freeCalls = 0;
 
     constructor(canvas: HTMLCanvasElement) {
@@ -144,6 +147,12 @@ const fake = vi.hoisted(() => {
 
     set_bloom_strength(strength: number): void {
       this.bloomCalls.push(strength);
+    }
+
+    set_reduce_motion(reduce: boolean): void {
+      this.reduceMotionCalls.push(reduce);
+      const telemetry = this.telemetry as TelemetrySnapshot;
+      this.telemetry = { ...telemetry, reduce_motion: reduce };
     }
 
     tick(dtSeconds: number): void {
@@ -273,13 +282,14 @@ function latestEngine() {
   return engine;
 }
 
-async function createClient(canvas = makeCanvas()) {
+async function createClient(canvas = makeCanvas(), options: { reduceMotion?: boolean } = {}) {
   const telemetry: TelemetrySnapshot[] = [];
   const shortcuts: string[] = [];
   const client = await GalaxyClient.create({
     canvas,
     onTelemetry: (snapshot) => telemetry.push(snapshot),
     onShortcut: (code) => shortcuts.push(code),
+    ...options,
   });
   return { client, canvas, engine: latestEngine(), telemetry, shortcuts };
 }
@@ -437,6 +447,7 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     client.setPaused(true);
     client.setShowOrbits(false);
     client.setBloomStrength(0.73);
+    client.setReduceMotion(true);
 
     expect(engine.startCinematicCalls).toEqual([3]);
     expect(engine.exitCinematicCalls).toBe(1);
@@ -447,6 +458,26 @@ describe("GalaxyClient lifecycle and frame loop", () => {
     expect(engine.pausedCalls).toEqual([true]);
     expect(engine.orbitsCalls).toEqual([false]);
     expect(engine.bloomCalls).toEqual([0.73]);
+    expect(engine.reduceMotionCalls).toEqual([false, true]);
+  });
+
+  it("applies reduced motion before the first tick and reapplies it after context restore", async () => {
+    const canvas = makeCanvas();
+    const { client, engine } = await createClient(canvas, { reduceMotion: true });
+    expect(engine.reduceMotionCalls).toEqual([true]);
+    expect(engine.tickDeltas).toEqual([]);
+
+    client.setReduceMotion(false);
+    expect(engine.reduceMotionCalls).toEqual([true, false]);
+    client.setReduceMotion(true);
+    expect(engine.reduceMotionCalls).toEqual([true, false, true]);
+
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    const restored = latestEngine();
+    expect(restored).not.toBe(engine);
+    expect(restored.reduceMotionCalls).toEqual([true]);
+    client.dispose();
   });
 
   it("fails fast with BridgeContractError on malformed engine payloads", async () => {
@@ -623,6 +654,30 @@ describe("GalaxyClient input mapping", () => {
     // Movement keys with modifiers still reach the engine because bit mapping runs first.
     window.dispatchEvent(keyboardEvent("keydown", "KeyW", { ctrlKey: true }));
     expect(engine.keyCalls).toEqual([[1, true]]);
+
+    // Focused buttons keep native activation/navigation/movement keys, while non-conflicting
+    // command letters (for example H to restore the HUD) remain available.
+    const focusedButton = document.createElement("button");
+    focusedButton.textContent = "Focused control";
+    document.body.append(focusedButton);
+    focusedButton.focus();
+    focusedButton.dispatchEvent(keyboardEvent("keydown", "Space"));
+    focusedButton.dispatchEvent(keyboardEvent("keydown", "ArrowRight"));
+    focusedButton.dispatchEvent(keyboardEvent("keydown", "KeyW"));
+    expect(shortcuts).toHaveLength(7);
+    expect(engine.keyCalls).toEqual([[1, true]]);
+    focusedButton.dispatchEvent(keyboardEvent("keydown", "KeyH"));
+    expect(shortcuts).toHaveLength(8);
+    expect(shortcuts.at(-1)).toBe("KeyH");
+    focusedButton.blur();
+
+    // Open modal dialogs block game shortcuts entirely.
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.append(dialog);
+    dialog.dispatchEvent(keyboardEvent("keydown", "KeyH"));
+    expect(shortcuts).toHaveLength(8);
+    dialog.remove();
   });
 
   it("ignores repeated keydown events for movement keys and shortcuts", async () => {

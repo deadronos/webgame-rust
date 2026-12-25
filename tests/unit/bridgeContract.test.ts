@@ -54,6 +54,9 @@ describe("bridge contract decoders", () => {
     expect(() => decodeTelemetry({ ...makeTelemetry(), selected_scene_id: -1 })).toThrowError(
       /telemetry\.selected_scene_id/,
     );
+    expect(() => decodeTelemetry({ ...makeTelemetry(), reduce_motion: "no" })).toThrowError(
+      /telemetry\.reduce_motion/,
+    );
   });
 
   it("validates nested atlas metadata and typed action presets", () => {
@@ -155,5 +158,8 @@ describe("bridge contract decoders", () => {
     expect(() => decodeHudMetadata({ ...sampleHudMetadata, initial_paused: "no" })).toThrowError(
       /hud_metadata\.initial_paused/,
     );
+    expect(() =>
+      decodeHudMetadata({ ...sampleHudMetadata, default_reduce_motion: "no" }),
+    ).toThrowError(/hud_metadata\.default_reduce_motion/);
   });
 });

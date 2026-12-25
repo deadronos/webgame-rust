@@ -20,6 +20,7 @@ export interface ControlsElements {
   readonly outTimeScale: HTMLOutputElement;
   readonly sliderBloom: HTMLInputElement;
   readonly outBloom: HTMLOutputElement;
+  readonly toggleReduceMotion: HTMLInputElement;
   readonly keybindGrid: HTMLElement;
 }
 
@@ -29,6 +30,7 @@ export interface ControlsHandlers {
   togglePause(): void;
   toggleOrbits(): void;
   toggleHud(): void;
+  toggleReduceMotion(enabled: boolean): void;
   announce(message: string): void;
 }
 
@@ -162,6 +164,14 @@ export function bindControlsView(
     { signal },
   );
 
+  elements.toggleReduceMotion.addEventListener(
+    "change",
+    () => {
+      handlers.toggleReduceMotion(elements.toggleReduceMotion.checked);
+    },
+    { signal },
+  );
+
   return {
     render(telemetry: TelemetrySnapshot, hudVisible: boolean): void {
       elements.btnCinematic.setAttribute("aria-pressed", String(telemetry.mode === "cinematic"));
@@ -181,8 +191,16 @@ export function bindControlsView(
         metadata.bloom_strength,
         telemetry.bloom_strength,
       );
+      elements.toggleReduceMotion.checked = telemetry.reduce_motion;
 
       elements.hudRoot.hidden = !hudVisible;
+      if (hudVisible) {
+        elements.hudRoot.removeAttribute("inert");
+        elements.hudRoot.removeAttribute("aria-hidden");
+      } else {
+        elements.hudRoot.setAttribute("inert", "");
+        elements.hudRoot.setAttribute("aria-hidden", "true");
+      }
       elements.hudRestoreBtn.hidden = hudVisible;
     },
   };

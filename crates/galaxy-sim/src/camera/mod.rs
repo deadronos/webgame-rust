@@ -8,8 +8,8 @@ use glam::{DMat3, DQuat, DVec3};
 
 use crate::content::scenes::CinematicScene;
 use crate::sim::bridge::{
-    DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_SHOW_ORBITS, DEFAULT_TIME_SCALE,
-    clamp_time_scale,
+    DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_REDUCE_MOTION, DEFAULT_SHOW_ORBITS,
+    DEFAULT_TIME_SCALE, clamp_time_scale,
 };
 use crate::sim::frame::RenderFrame;
 use crate::sim::math::smoothstep;
@@ -256,6 +256,9 @@ pub struct CameraController {
     pub visual_time: f64,
     pub time_scale: f64,
     pub paused: bool,
+    /// When true, startup and scene launches stay in calm manual flight instead of continuously
+    /// animating the cinematic director.
+    pub reduce_motion: bool,
 
     /// Active warp or cinematic state.
     warp: Option<WarpState>,
@@ -298,6 +301,7 @@ impl CameraController {
             visual_time: 0.0,
             time_scale: DEFAULT_TIME_SCALE,
             paused: DEFAULT_PAUSED,
+            reduce_motion: DEFAULT_REDUCE_MOTION,
             warp: None,
             cinematic_scene: CinematicScene::DEFAULT,
             cinematic_time: 0.0,
@@ -343,7 +347,15 @@ impl CameraController {
             match self.mode {
                 CameraMode::Manual => self.update_manual(sub_dt, universe),
                 CameraMode::Warp => self.update_warp(sub_dt, universe),
-                CameraMode::Cinematic => self.update_cinematic(sub_dt, universe),
+                CameraMode::Cinematic => {
+                    if self.reduce_motion {
+                        // Defensive fallback: never keep animating the director in reduced motion.
+                        // Take over from the exact current pose through the standard handoff blend.
+                        self.take_manual_control();
+                    } else {
+                        self.update_cinematic(sub_dt, universe);
+                    }
+                }
             }
         }
 

@@ -103,16 +103,18 @@ npm run test:e2e
   - `render/gl.rs`: vertex layouts, uniform name normalization/cache, GL state tracking/snapshots, and shared draw helpers.
   - `render/shaders.rs`: composed GLSL header/order checks and shared noise/color chunk deduplication guards. GLSL sources live under `crates/galaxy-sim/src/render/shaders/`; see [docs/shaders.md](docs/shaders.md) for layout and how to edit/add materials.
   - `render/meshes.rs` + `render/resources.rs`: rendered orbit-path parity, ring-cache key quantization, and renderer resource bundle behavior.
-  - `camera/*.rs`: cinematic targets, manual control handoff, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, deterministic cinematic pose validity, telemetry regimes/unit formatting, zoom progress, render-frame scale parity, world-space velocity estimator/reset/smoothing, pause/time-scale clock scoping, bounded delta/stepping determinism, and orbit/rotation/ornament wrap continuity.
+  - `camera/*.rs`: cinematic targets, manual control handoff, reduced-motion calm/manual behavior, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, deterministic cinematic pose validity, telemetry regimes/unit formatting, zoom progress, render-frame scale parity, world-space velocity estimator/reset/smoothing, pause/time-scale clock scoping, bounded delta/stepping determinism, and orbit/rotation/ornament wrap continuity.
 - `crates/galaxy-sim/tests/bridge_contract.rs`
   - `generated_typescript_contract_is_current`: verifies `src/engine/bridge.generated.ts` matches the Rust `sim::bridge` DTO definitions (`npm run contract:generate` / `contract:check`).
 - `tests/unit/*.test.ts`
-  - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, shared wall-delta clamp/zero-delta/tab-visibility timestamp reset, resize handling, dispose cleanup, key-bit mapping, shortcut guards, pointer drag/pinch/wheel input, `HudMetadata` decoding, and fail-fast decoding of malformed bridge payloads.
-  - `bridgeContract.test.ts`: runtime validation/decoding of generated bridge DTOs (summaries, telemetry, scenes, zoom presets, HUD metadata) including invalid enum/field/preset/slider/shortcut handling.
-  - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, toolbar buttons, metadata-driven slider limits/defaults/formatting, shortcut bindings and help rows, engine-authoritative pause/orbit/bloom/cinematic/scene state, atlas warps, and scene launch controls using a fake `HudClient`.
+  - `galaxyClient.test.ts`: mocked WASM engine lifecycle, RAF loop and telemetry throttling, shared wall-delta clamp/zero-delta/tab-visibility timestamp reset, resize handling, dispose cleanup, key-bit mapping, shortcut guards (including focused controls/dialogs), reduced-motion startup/context-restore reapplication, pointer drag/pinch/wheel input, `HudMetadata` decoding, and fail-fast decoding of malformed bridge payloads.
+  - `bridgeContract.test.ts`: runtime validation/decoding of generated bridge DTOs (summaries, telemetry, scenes, zoom presets, HUD metadata) including invalid enum/field/preset/slider/shortcut/reduced-motion handling.
+  - `hud.test.ts`: HUD rendering from the real `index.html` fixture, telemetry updates, highlights, toolbar buttons, metadata-driven slider limits/defaults/formatting, shortcut bindings and help rows, engine-authoritative pause/orbit/bloom/cinematic/scene/reduced-motion state, persisted motion preference, HUD inert/focus restore, overlay focus management, atlas warps, and scene launch controls using a fake `HudClient`.
+  - `keyboardScope.test.ts` and `preferences.test.ts`: editable/dialog/popover/button shortcut scoping and reduced-motion storage/media-query resolution with storage fallbacks.
   - `polyfills.test.ts`: conditional popover/invoker polyfill loading and toolbar focusgroup fallback (keyboard navigation, orientation, RTL).
-- `tests/e2e/smoke.spec.ts`
+- `tests/e2e/smoke.spec.ts` and `tests/e2e/accessibility.spec.ts`
   - Headless Chromium with WebGL2: loads the production bundle (compiling and linking every shader program through `Renderer::new`), verifies the canvas draws non-blank pixels with no console/page errors, verifies slider bounds/steps and shortcut help from Rust metadata, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.
+  - Accessibility suite: keyboard-only flight and shortcut scoping, HUD restore/inert focus, overlay focus return, reduced-motion startup/persistence, 320px portrait and landscape layouts, 200% text zoom, and `@axe-core/playwright` scans of the default HUD, Controls dialog, and Atlas popover.
 
 ## CI gates
 
@@ -127,5 +129,5 @@ npm run test:e2e
 
 - Unit tests use deterministic fake clocks, animation-frame queues, `ResizeObserver` stubs, mocked WASM bindings, and a fake `HudClient`; no network access is required.
 - `src/engine/bridge.generated.ts` is committed code generated by `npm run contract:generate` from `crates/galaxy-sim/src/sim/bridge.rs`; do not edit it by hand. Run `npm run contract:generate` after changing bridge DTOs or metadata, and `npm run contract:check` (included in `npm run check` and `cargo test`) in CI/local checks. The generated file is intentionally excluded from oxfmt/oxlint.
-- The browser smoke test intercepts external font requests so it does not depend on network access to Google Fonts.
+- UI fonts are self-hosted Latin subsets from `@fontsource/*` and bundled by Vite; the browser tests make no external font requests. See [docs/accessibility.md](docs/accessibility.md) for the contrast, motion, focus, and responsive policy.
 - Some behavior around repeated keydown events, disposal of canvas-level listeners, and client hardening is intentionally tracked in follow-up issues; tests encode the current behavior without expanding the scope of this test work.

@@ -31,10 +31,10 @@ flowchart LR
   state, camera/cinematic logic, terrain sampling/quadtree generation, HUD control metadata, and
   every WebGL draw call.
 - The engine is authoritative for HUD control values and state: `get_hud_metadata()` supplies
-  slider limits/defaults/formatting, shortcut bindings, help rows, and initial state;
-  `TelemetrySnapshot` carries live `time_scale`, `paused`, `show_orbits`, `bloom_strength`,
-  `mode`, and `selected_scene_id`. HUD views render from metadata/telemetry instead of keeping
-  duplicate control flags.
+  slider limits/defaults/formatting, shortcut bindings, help rows, initial state, and
+  `default_reduce_motion`; `TelemetrySnapshot` carries live `time_scale`, `paused`, `show_orbits`,
+  `bloom_strength`, `reduce_motion`, `mode`, and `selected_scene_id`. HUD views render from
+  metadata/telemetry instead of keeping duplicate control flags.
 - `crates/galaxy-sim/src/lib.rs` is the only `wasm-bindgen` surface. It requests the canvas
   `WebGl2RenderingContext`, initializes `GalaxyUniverse` via the validated catalog
   (`GalaxyUniverse::try_generate`), and wires `CameraController` and `Renderer` together. All
@@ -137,7 +137,7 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
 - **HDR Bloom Intensity**: shared limits live in `sim/bridge.rs`; `clamp_bloom_strength` clamps
   finite values to `[0, 1.5]` and maps non-finite input to `0`. `HudMetadata` supplies
   `HDR Bloom Intensity`: `0`–`1.5`, default `0.42`, step `0.02`.
-- Initial engine defaults are single-sourced in `sim/bridge.rs`: paused = false, show_orbits = true, time_scale = 1.0, bloom_strength = 0.42, and selected_scene_id = 0 (`GrandOdyssey`).
+- Initial engine defaults are single-sourced in `sim/bridge.rs`: paused = false, show_orbits = true, time_scale = 1.0, bloom_strength = 0.42, and selected_scene_id = 0 (`GrandOdyssey`). Reduced motion defaults to false (`DEFAULT_REDUCE_MOTION`); `set_reduce_motion(true)` immediately takes manual authority from the captured pose through the deterministic handoff blend, scene launches skip the flyover/entry transfer to land on their opening composition then settle through that handoff blend, and reduced-motion manual flight disables automatic horizon tilt while keeping explicit flight input.
 - `CameraController::step` is the deterministic stepping entry point used by the engine and
   tests; it advances `sim_time` only when not paused, integrates in bounded substeps, and
   resets the velocity estimator on pause or reference changes so suspended/zero-delta frames
@@ -195,13 +195,15 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
 
 ### Boot and frame flow
 
-1. `src/main.ts` installs platform polyfills and calls `GalaxyClient.create({ canvas, ... })`.
-2. `GalaxyClient.create` awaits `initWasm()`, constructs `new GalaxyEngine(canvas)`, and starts
-   the `requestAnimationFrame` loop.
+1. `src/main.ts` installs platform polyfills, resolves the saved reduced-motion preference or
+   `prefers-reduced-motion: reduce`, and calls `GalaxyClient.create({ canvas, reduceMotion, ... })`.
+2. `GalaxyClient.create` awaits `initWasm()`, constructs `new GalaxyEngine(canvas)`, applies
+   `set_reduce_motion(reduceMotion)` before the first tick (and reapplies it after WebGL context
+   restoration), and starts the `requestAnimationFrame` loop.
 3. Rust requests the WebGL2 context, loads/validates the declarative catalog via
    `GalaxyUniverse::try_generate` (hero systems + procedural galaxy), compiles all shader
    programs/uploads static meshes in `Renderer::new`, and creates `CameraController` starting
-   in the `GrandOdyssey` cinematic.
+   in the `GrandOdyssey` cinematic unless reduced motion immediately takes a calm manual pose.
 4. Each RAF tick computes `wall_dt` with the same `[0, 0.08]` clamp and calls
    `engine.tick(wall_dt)`. Rust calls `CameraController::step`, builds a plain
    `sim::frame::RenderFrame`, and calls `Renderer::render`.
@@ -213,9 +215,9 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
 - High-frequency input crosses as primitives: `tick(wall_dt)`, `pointer_drag(dx, dy,
   right_button)`, `wheel_zoom(delta_y)`, `set_key_bit(bit, down)`, `resize(width, height)`.
   Commands such as `start_cinematic(scene_id)`, `warp_to_body(_preset)`, `zoom_preset(level)`,
-  `set_time_scale`, `set_paused`, `set_show_orbits`, and `set_bloom_strength` also take plain
-  values. `lib.rs` validates scene ids, preset levels, body indices, and finite warps; control
-  clamps share `clamp_time_scale`/`clamp_bloom_strength`.
+  `set_time_scale`, `set_paused`, `set_show_orbits`, `set_bloom_strength`, and
+  `set_reduce_motion` also take plain values. `lib.rs` validates scene ids, preset levels, body
+  indices, and finite warps; control clamps share `clamp_time_scale`/`clamp_bloom_strength`.
 - Low-frequency structured snapshots are Rust structs serialized with `serde_wasm_bindgen` into
   plain JavaScript objects (not JSON strings):
   - `get_systems_catalog -> Vec<SystemSummary>` — star systems/planets/archetypes/actions.
@@ -223,10 +225,10 @@ and [`crates/galaxy-sim/src/camera/mod.rs`](../crates/galaxy-sim/src/camera/mod.
   - `get_zoom_presets -> Vec<ZoomPresetSummary>` — canonical scale/zoom presets.
   - `get_hud_metadata -> HudMetadata` — slider limits/defaults/formatting (`SliderMetadata`),
     metadata-bound `shortcuts` (`ShortcutBinding` with `HudCommandId`), ordered `help` rows,
-    and initial scene/paused/orbits state.
+    initial scene/paused/orbits state, and `default_reduce_motion`.
   - `get_telemetry -> TelemetrySnapshot` — live target/regime/speed/zoom/LOD data plus
     authoritative control state (`mode`, `cinematic_id`, `selected_scene_id`, `time_scale`,
-    `paused`, `show_orbits`, `bloom_strength`).
+    `paused`, `show_orbits`, `bloom_strength`, `reduce_motion`).
 - DTOs live in `sim/bridge.rs`; enum tags are semantic snake_case values, never display labels.
   HUD copy/metadata (atlas actions, scene shortcuts, zoom preset labels, slider metadata,
   shortcut help) is provided by engine metadata.

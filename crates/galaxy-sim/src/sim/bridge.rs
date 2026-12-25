@@ -31,6 +31,9 @@ pub const BLOOM_STRENGTH_DECIMALS: u8 = 2;
 
 pub const DEFAULT_PAUSED: bool = false;
 pub const DEFAULT_SHOW_ORBITS: bool = true;
+/// Default for the persisted "Reduce camera motion" preference. Startup may override this when
+/// the browser requests reduced motion (`prefers-reduced-motion: reduce`).
+pub const DEFAULT_REDUCE_MOTION: bool = false;
 
 /// Clamp/sanitize a world time scale; non-finite inputs collapse to the minimum (`0`).
 pub fn clamp_time_scale(scale: f64) -> f64 {
@@ -257,6 +260,7 @@ pub struct HudMetadata {
     pub initial_scene_id: u32,
     pub initial_paused: bool,
     pub initial_show_orbits: bool,
+    pub default_reduce_motion: bool,
 }
 
 /// Curated cinematic scene metadata, including its explicit order and shortcut binding.
@@ -295,6 +299,8 @@ pub struct TelemetrySnapshot {
     pub paused: bool,
     pub show_orbits: bool,
     pub bloom_strength: f64,
+    // Whether continuous cinematic camera motion is suppressed (calm manual flight by default).
+    pub reduce_motion: bool,
     pub active_patches: usize,
     pub max_lod_depth: u8,
     // Normalized log zoom progress [0 = planet surface, 1 = full galaxy] for HUD scale bar.

@@ -1,3 +1,5 @@
+import { hasKeyBit } from "./keyState.ts";
+
 export interface KeyboardEventLike {
   readonly code: string;
   readonly target: EventTarget | null;
@@ -49,6 +51,24 @@ const INTERACTIVE_ROLES = new Set([
   "textbox",
   "searchbox",
 ]);
+/** Keys that a focused control uses natively (activation, navigation, text editing, or flight). */
+const CONTROL_CONFLICT_CODES = new Set([
+  "Space",
+  "Enter",
+  "NumpadEnter",
+  "Tab",
+  "Escape",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+  "Backspace",
+  "Delete",
+]);
+
+function isControlConflictKey(code: string): boolean {
+  return CONTROL_CONFLICT_CODES.has(code) || hasKeyBit(code);
+}
 
 function isElementLike(value: unknown): value is ElementLike {
   if (typeof value !== "object" || value === null) {
@@ -137,10 +157,21 @@ export function hasOpenDialog(doc: DocumentLike): boolean {
   return doc.querySelector("dialog[open]") !== null;
 }
 
+export function hasOpenPopover(doc: DocumentLike): boolean {
+  try {
+    return doc.querySelector(":popover-open") !== null;
+  } catch {
+    // Older environments may not support :popover-open; focused popover controls are still
+    // covered by the interactive-element check.
+    return false;
+  }
+}
+
 export interface KeyboardScope {
   readonly editable: boolean;
   readonly interactive: boolean;
   readonly dialogOpen: boolean;
+  readonly popoverOpen: boolean;
 }
 
 export function resolveKeyboardScope(event: KeyboardEventLike, doc: DocumentLike): KeyboardScope {
@@ -150,12 +181,15 @@ export function resolveKeyboardScope(event: KeyboardEventLike, doc: DocumentLike
     editable: isEditableElement(target) || isEditableElement(activeElement),
     interactive: isInteractiveElement(target) || isInteractiveElement(activeElement),
     dialogOpen: hasOpenDialog(doc),
+    popoverOpen: hasOpenPopover(doc),
   };
 }
 
 /**
- * Global flight controls only run when focus is not in a text field, dialog,
- * popover, or keyboard-activatable control. Key-up cleanup bypasses this so
+ * Global flight controls only run when focus is not in a text field, dialog, open popover, or
+ * conflicting focused-control key. Letter/command shortcuts such as `H` remain usable on a
+ * focused button (where they conflict with no native activation), while Space/Enter, navigation,
+ * editing, and flight keys stay owned by the focused control. Key-up cleanup bypasses this so
  * movement keys can never remain stuck after focus moves.
  */
 export function shouldHandleGameKeydown(event: KeyboardEventLike, doc: DocumentLike): boolean {
@@ -163,7 +197,13 @@ export function shouldHandleGameKeydown(event: KeyboardEventLike, doc: DocumentL
     return false;
   }
   const scope = resolveKeyboardScope(event, doc);
-  return !scope.editable && !scope.dialogOpen && !scope.interactive;
+  if (scope.editable || scope.dialogOpen || scope.popoverOpen) {
+    return false;
+  }
+  if (scope.interactive && isControlConflictKey(event.code)) {
+    return false;
+  }
+  return true;
 }
 
 export function hasShortcutModifier(event: KeyboardEventLike): boolean {

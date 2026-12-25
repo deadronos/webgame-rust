@@ -4,33 +4,43 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AETHER · Seamless Rust Galaxy-to-Surface Simulation</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
-      rel="stylesheet"
-    />
   </head>
   <body>
-    <canvas
-      id="galaxy-canvas"
-      aria-label="Interactive 3D galaxy and planet surface simulation"
-    ></canvas>
+    <main class="scene-stage">
+      <canvas
+        id="galaxy-canvas"
+        tabindex="0"
+        role="application"
+        aria-label="Interactive 3D galaxy and planet surface simulation"
+        aria-describedby="canvas-instructions"
+      >
+        Interactive 3D galaxy and planet surface simulation. Use W, A, S, D or arrow keys to fly, Q
+        and E to change latitude, Shift to boost, and open Controls for the full shortcut list.
+      </canvas>
 
-    <!-- Minimal floating restore chip shown when HUD is hidden -->
-    <button
-      id="hud-restore-btn"
-      type="button"
-      class="hud-restore-chip"
-      aria-label="Show flight deck HUD"
-      hidden
-    >
-      Show HUD <kbd>H</kbd>
-    </button>
+      <p id="canvas-instructions" class="sr-only">
+        Flight controls: W, A, S, D or arrow keys fly, Q and E change latitude, and Shift boosts.
+        Scroll, pinch, or use the zoom presets to change scale; drag to orbit or tilt the horizon.
+        Open Controls for the full keyboard and mouse shortcut list, or press H to hide or show the
+        flight deck HUD.
+      </p>
 
-    <div id="hud-root" class="hud-layer">
+      <!-- Minimal floating restore chip shown when HUD is hidden -->
+      <button
+        id="hud-restore-btn"
+        type="button"
+        class="hud-restore-chip"
+        aria-label="Show flight deck HUD"
+        aria-controls="hud-root"
+        hidden
+      >
+        Show HUD <kbd>H</kbd>
+      </button>
+    </main>
+
+    <div id="hud-root" class="hud-layer" role="region" aria-label="Flight deck HUD">
       <!-- Top-Left Aerospace Telemetry -->
-      <header class="telemetry-panel glass-panel" aria-label="Current location telemetry">
+      <section class="telemetry-panel glass-panel" aria-label="Current location telemetry">
         <div class="telemetry-header">
           <span class="brand-mark">AETHER</span>
           <span id="regime-badge" class="regime-badge">Galactic Sector</span>
@@ -51,12 +61,26 @@
             <dd id="metric-lod">Deep Space</dd>
           </div>
         </dl>
-      </header>
+      </section>
 
       <!-- Top-Right Continuous Scale Gauge -->
       <aside class="scale-panel glass-panel" aria-label="Seamless scale zoom indicator">
-        <div id="scale-zoom-presets" class="scale-labels"></div>
-        <div class="scale-track" aria-hidden="true">
+        <div
+          id="scale-zoom-presets"
+          class="scale-labels"
+          role="group"
+          aria-label="Scale zoom presets"
+        ></div>
+        <div
+          id="scale-track"
+          class="scale-track"
+          role="progressbar"
+          aria-label="Scale zoom progress"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="50"
+          aria-valuetext="Planetary Orbit"
+        >
           <div id="scale-fill" class="scale-fill"></div>
           <div id="scale-thumb" class="scale-thumb"></div>
         </div>
@@ -64,7 +88,7 @@
 
       <!-- Bottom Cinematic Subtitle + Accessible Flight Deck Toolbar -->
       <div class="bottom-dock">
-        <p id="cinematic-caption" class="cinematic-caption" aria-live="polite">
+        <p id="cinematic-caption" class="cinematic-caption" aria-live="off">
           Initializing Rust/WASM multi-scale universe…
         </p>
 
@@ -166,19 +190,21 @@
       </div>
 
       <!-- Accessible live status region outside the toolbar -->
-      <p id="a11y-status" role="status" class="sr-only"></p>
+      <p id="a11y-status" role="status" aria-live="polite" aria-atomic="true" class="sr-only"></p>
     </div>
 
     <!-- Star Atlas Popover -->
     <section
       id="atlas-popover"
       popover
+      role="dialog"
+      aria-modal="false"
       class="drawer-popover glass-panel"
-      aria-label="Star Systems Atlas"
+      aria-labelledby="atlas-title"
     >
       <div class="popover-head">
         <div>
-          <h2>Galactic Atlas</h2>
+          <h2 id="atlas-title">Galactic Atlas</h2>
           <p class="popover-sub">Seamless warp from any spiral arm down to planetary terrain</p>
         </div>
         <button
@@ -198,12 +224,14 @@
     <section
       id="cinema-popover"
       popover
+      role="dialog"
+      aria-modal="false"
       class="drawer-popover glass-panel"
-      aria-label="Cinematic Flyover Scenes"
+      aria-labelledby="cinema-title"
     >
       <div class="popover-head">
         <div>
-          <h2>Cinematic Flyovers</h2>
+          <h2 id="cinema-title">Cinematic Flyovers</h2>
           <p class="popover-sub">Real-time Rust/WASM terrain-hugging camera choreography</p>
         </div>
         <button
@@ -245,7 +273,7 @@
         <div class="control-group">
           <label for="slider-timescale">
             <span>World Time Scale</span>
-            <output id="out-timescale"></output>
+            <output id="out-timescale" for="slider-timescale"></output>
           </label>
           <input
             id="slider-timescale"
@@ -261,12 +289,28 @@
         <div class="control-group">
           <label for="slider-bloom">
             <span>HDR Bloom Intensity</span>
-            <output id="out-bloom"></output>
+            <output id="out-bloom" for="slider-bloom"></output>
           </label>
           <input id="slider-bloom" type="range" />
         </div>
 
-        <div id="keybind-grid" class="keybind-grid" aria-label="Keyboard and mouse shortcuts"></div>
+        <div class="control-group">
+          <label class="toggle-row" for="toggle-reduce-motion">
+            <input id="toggle-reduce-motion" type="checkbox" aria-describedby="motion-hint" />
+            <span>Reduce camera motion</span>
+          </label>
+          <p id="motion-hint" class="control-hint">
+            Starts in calm manual flight instead of continuous cinematic flyovers and keeps scene
+            launches static. Saved on this device. Manual flight controls stay available.
+          </p>
+        </div>
+
+        <div
+          id="keybind-grid"
+          class="keybind-grid"
+          role="group"
+          aria-label="Keyboard and mouse shortcuts"
+        ></div>
       </div>
     </dialog>
 

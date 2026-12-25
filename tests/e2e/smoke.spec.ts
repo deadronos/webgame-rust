@@ -109,14 +109,7 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
     failedRequests.push(`${request.method()} ${request.url()} (${request.failure()?.errorText})`);
   });
 
-  // Keep the smoke test deterministic without external network access.
-  await page.route("https://fonts.googleapis.com/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/css", body: "" }),
-  );
-  await page.route("https://fonts.gstatic.com/**", (route) =>
-    route.fulfill({ status: 200, contentType: "font/woff2", body: "" }),
-  );
-
+  // Fonts are self-hosted through Vite, so the app loads without external network requests.
   await page.goto("/", { waitUntil: "domcontentloaded" });
 
   // App bootstrap: no error banner and live telemetry populated from Rust/WASM.

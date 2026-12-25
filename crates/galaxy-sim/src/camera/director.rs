@@ -57,6 +57,24 @@ impl CameraController {
         let from_system = self.system_index;
         let from_planet = self.planet_index;
         let base = evaluate_scene(scene, 0.0, self.sim_time, universe);
+        if self.reduce_motion {
+            // Reduced motion skips the continuous flyover and its entry transfer: land directly
+            // on the scene's exact opening composition, then use the normal deterministic manual
+            // handoff blend to settle into a calm, input-ready manual pose (with auto-horizon
+            // tilt disabled while reduced motion is active).
+            self.mode = CameraMode::Cinematic;
+            self.warp = None;
+            self.manual_blend = None;
+            self.cinematic_scene = scene;
+            self.cinematic_time = 0.0;
+            self.cinematic_caption = base.caption.clone();
+            self.cinematic_entry = None;
+            self.system_index = base.system_index;
+            self.planet_index = base.planet_index;
+            self.set_cinematic_pose(base.pose);
+            self.take_manual_control();
+            return;
+        }
         let same_body = base.system_index == from_system && base.planet_index == from_planet;
         let from_log = (1.0 + (from_pose.radius() - 1.0).max(0.0)).ln();
         let dest_log = (1.0 + (base.pose.radius() - 1.0).max(0.0)).ln();

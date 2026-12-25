@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FlightDeckHud } from "../../src/ui/hud.ts";
+import { REDUCE_MOTION_STORAGE_KEY } from "../../src/ui/preferences.ts";
 import type { HudMetadata } from "../../src/engine/types.ts";
 import {
   byId,
@@ -29,8 +30,16 @@ function planetRow(systemIndex: number, planetIndex: number): HTMLDivElement {
   return row;
 }
 
+function dispatchToggle(element: HTMLElement, newState: "open" | "closed"): void {
+  const event = new Event("toggle");
+  Object.defineProperty(event, "newState", { value: newState });
+  element.dispatchEvent(event);
+}
+
 afterEach(() => {
   document.body.innerHTML = "";
+  localStorage.clear();
+  delete document.documentElement.dataset.reduceMotion;
 });
 
 describe("FlightDeckHud rendering", () => {
@@ -90,6 +99,13 @@ describe("FlightDeckHud rendering", () => {
     expect(byId("btn-pause").getAttribute("aria-pressed")).toBe("false");
     expect(byId("btn-pause").textContent).toBe("Pause");
     expect(byId("btn-orbits").getAttribute("aria-pressed")).toBe("true");
+    expect(byId<HTMLInputElement>("toggle-reduce-motion").checked).toBe(false);
+    expect(document.documentElement.dataset.reduceMotion).toBe("false");
+
+    const scaleTrack = byId("scale-track");
+    expect(scaleTrack.getAttribute("role")).toBe("progressbar");
+    expect(scaleTrack.getAttribute("aria-valuenow")).toBe("46");
+    expect(scaleTrack.getAttribute("aria-valuetext")).toContain("Planetary Orbit");
   });
 
   it("updates telemetry fields, scale gauge, and active highlights", () => {
@@ -435,6 +451,160 @@ describe("FlightDeckHud controls", () => {
       orbitButton?.click();
       hud.handleShortcut("KeyH");
     }).not.toThrow();
+  });
+});
+
+describe("FlightDeckHud accessibility and focus management", () => {
+  it("moves focus to the restore chip, marks the HUD inert, and restores focus on show", () => {
+    const { hud } = setup();
+    const hudRoot = byId<HTMLDivElement>("hud-root");
+    const restore = byId<HTMLButtonElement>("hud-restore-btn");
+    const hideButton = byId<HTMLButtonElement>("btn-hide-hud");
+    const orbitsButton = byId<HTMLButtonElement>("btn-orbits");
+
+    orbitsButton.focus();
+    expect(document.activeElement).toBe(orbitsButton);
+    hud.handleShortcut("KeyH");
+
+    expect(hudRoot.hidden).toBe(true);
+    expect(hudRoot.hasAttribute("inert")).toBe(true);
+    expect(hudRoot.getAttribute("aria-hidden")).toBe("true");
+    expect(restore.hidden).toBe(false);
+    expect(document.activeElement).toBe(restore);
+    expect(byId("a11y-status").textContent).toBe("Flight deck HUD hidden");
+
+    restore.click();
+    expect(hudRoot.hidden).toBe(false);
+    expect(hudRoot.hasAttribute("inert")).toBe(false);
+    expect(hudRoot.hasAttribute("aria-hidden")).toBe(false);
+    expect(restore.hidden).toBe(true);
+    expect(document.activeElement).toBe(orbitsButton);
+    expect(byId("a11y-status").textContent).toBe("Flight deck HUD shown");
+
+    // Hiding from outside the HUD restores the HUD to its Hide HUD control.
+    orbitsButton.blur();
+    hud.handleShortcut("KeyH");
+    expect(document.activeElement).toBe(restore);
+    hud.handleShortcut("KeyH");
+    expect(document.activeElement).toBe(hideButton);
+  });
+
+  it("renders the persisted reduce-motion setting from authoritative telemetry", () => {
+    const { calls, setTelemetry, sync } = setup();
+    const checkbox = byId<HTMLInputElement>("toggle-reduce-motion");
+    expect(checkbox.checked).toBe(false);
+
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new Event("change"));
+    expect(calls.setReduceMotion).toEqual([true]);
+    expect(localStorage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("true");
+    expect(byId("a11y-status").textContent).toBe("Camera motion reduced");
+
+    sync();
+    expect(checkbox.checked).toBe(true);
+    expect(document.documentElement.dataset.reduceMotion).toBe("true");
+    expect(byId("btn-cinematic").getAttribute("aria-pressed")).toBe("false");
+
+    setTelemetry(makeTelemetry({ reduce_motion: false, mode: "cinematic", cinematic_id: 0 }));
+    sync();
+    expect(checkbox.checked).toBe(false);
+    expect(document.documentElement.dataset.reduceMotion).toBe("false");
+
+    // External/system updates also flow from telemetry; a later user toggle announces the change.
+    setTelemetry(makeTelemetry({ reduce_motion: true, mode: "manual", cinematic_id: -1 }));
+    sync();
+    expect(checkbox.checked).toBe(true);
+    checkbox.checked = false;
+    checkbox.dispatchEvent(new Event("change"));
+    expect(calls.setReduceMotion).toEqual([true, false]);
+    expect(localStorage.getItem(REDUCE_MOTION_STORAGE_KEY)).toBe("false");
+    expect(byId("a11y-status").textContent).toBe("Full camera motion enabled");
+  });
+
+  it("moves focus into and out of the atlas popover and returns focus after planet actions", () => {
+    const { calls } = setup();
+    const atlas = byId<HTMLElement>("atlas-popover");
+    const trigger = byId<HTMLButtonElement>("btn-atlas");
+    const close = atlas.querySelector<HTMLButtonElement>(".icon-close");
+    if (!close) throw new Error("Missing atlas close button");
+
+    trigger.focus();
+    trigger.click();
+    dispatchToggle(atlas, "open");
+    expect(document.activeElement).toBe(close);
+
+    const action = planetRow(0, 1).querySelector<HTMLButtonElement>(".atlas-action");
+    if (!action) throw new Error("Missing atlas action button");
+    const hidePopover = vi.fn();
+    atlas.hidePopover = hidePopover;
+    action.focus();
+    action.click();
+    expect(hidePopover).toHaveBeenCalledTimes(1);
+    expect(calls.warpToBodyPreset.at(-1)).toEqual([0, 1, 1]);
+    expect(document.activeElement).toBe(trigger);
+
+    // Closing via a toggle event also restores focus to the trigger.
+    trigger.focus();
+    trigger.click();
+    dispatchToggle(atlas, "open");
+    close.focus();
+    dispatchToggle(atlas, "closed");
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("returns focus to the scenes trigger after launching a scene card", () => {
+    setup();
+    const cinema = byId<HTMLElement>("cinema-popover");
+    const trigger = byId<HTMLButtonElement>("btn-scenes");
+    const hidePopover = vi.fn();
+    cinema.hidePopover = hidePopover;
+
+    trigger.focus();
+    trigger.click();
+    dispatchToggle(cinema, "open");
+    const card = document.querySelector<HTMLButtonElement>('.scene-card[data-scene-id="1"]');
+    if (!card) throw new Error("Missing scene card");
+    card.focus();
+    card.click();
+
+    expect(hidePopover).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("moves focus inside the controls dialog and restores it to the settings trigger on close", () => {
+    setup();
+    const dialog = byId<HTMLDialogElement>("controls-dialog");
+    const trigger = byId<HTMLButtonElement>("btn-settings");
+    const close = dialog.querySelector<HTMLButtonElement>(".icon-close");
+    if (!close) throw new Error("Missing dialog close button");
+
+    trigger.focus();
+    trigger.click();
+    dialog.setAttribute("open", "");
+    dispatchToggle(dialog, "open");
+    expect(document.activeElement).toBe(close);
+
+    dialog.removeAttribute("open");
+    dialog.dispatchEvent(new Event("close"));
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("announces calm scene views instead of cinematics while reduced motion is active", () => {
+    const { hud, calls, setTelemetry, sync } = setup();
+    setTelemetry(makeTelemetry({ reduce_motion: true, mode: "manual", cinematic_id: -1 }));
+    sync();
+
+    hud.handleShortcut("Digit2");
+    expect(calls.startCinematic).toEqual([1]);
+    expect(byId("a11y-status").textContent).toBe("Opened calm scene view: Aurelia Sunset Flyover");
+  });
+
+  it("ignores empty status messages and keeps the last meaningful announcement", () => {
+    const { hud } = setup();
+    const status = byId("a11y-status");
+    hud.announce("World simulation paused");
+    hud.announce("   ");
+    expect(status.textContent).toBe("World simulation paused");
   });
 });
 
