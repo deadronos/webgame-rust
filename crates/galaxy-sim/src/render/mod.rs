@@ -470,7 +470,7 @@ impl Renderer {
                     self.prog_orbit_line.set_mat4(&self.gl, "uViewProj", &mvp);
                     self.prog_orbit_line
                         .set_vec3(&self.gl, "uCenterOffset", Vec3::ZERO);
-                    let is_focused = p.id == focused_planet.id;
+                    let is_focused = body_idx == frame.planet_index;
                     let col = if is_focused {
                         Vec3::from_array(p.accent_color) * 1.1
                     } else {
@@ -578,7 +578,7 @@ impl Renderer {
             // Ensure quadtree matches current focused planet
             let need_rebuild = match &self.quadtree {
                 Some(qt) => {
-                    qt.system_index != frame.system_index || qt.planet_id != focused_planet.id
+                    qt.system_index != frame.system_index || qt.planet_index != frame.planet_index
                 }
                 None => true,
             };
@@ -589,6 +589,7 @@ impl Renderer {
                 self.quadtree = Some(PlanetQuadtree::new(
                     &self.gl,
                     frame.system_index,
+                    frame.planet_index,
                     focused_planet,
                 )?);
             }

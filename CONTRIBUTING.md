@@ -77,6 +77,7 @@ npm run test:e2e
   - `sim/terrain.rs` + `render/terrain.rs`: procedural terrain finiteness/bounds/determinism across all archetypes, ocean radius clamping, cube-sphere face seams, quadtree split/merge hysteresis and max-depth behavior, node partitioning.
   - `sim/scale.rs`: unit-frame conversions, physical vs. stylized visual radii, zoom clamps/progress monotonicity, preset regime reachability, documented system/galaxy handoff weights and continuity, README 120,000 ly reachability for every body, visual-orbit framing, and render/telemetry scale-path parity.
   - `sim/transform.rs`: planet rotation matrix helpers and scale-model visual radius regression checks.
+  - `content/catalog.rs` + `content/catalog.toml`: declarative star-system/planet catalog loading, defaults, slug/parent resolution, and malformed-catalog validation (parent cycles/order, rings, colors, orbits, moon bounds, duplicate seeds).
   - `content/scenes.rs`: scene catalog metadata (including order and shortcut fields) matching the `CinematicScene` enum.
   - `render/gl.rs`: vertex layouts, uniform name normalization/cache, GL state tracking/snapshots, and shared draw helpers.
   - `render/shaders.rs`: composed GLSL header/order checks and shared noise/color chunk deduplication guards. GLSL sources live under `crates/galaxy-sim/src/render/shaders/`; see [docs/shaders.md](docs/shaders.md) for layout and how to edit/add materials.

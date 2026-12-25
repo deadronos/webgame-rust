@@ -215,8 +215,8 @@ Notice how TypeScript 7 (`tsc --noEmit`) only **typechecks**, while Vite handles
 
 Want to experiment and immediately see changes? Keep `npm run dev` running in one terminal, make an edit, and rebuild WASM (`npm run wasm:build`) if you edited Rust (TS/CSS edits hot-reload instantly!):
 
-- **Invent a new planet:** Add a `PlanetDef` entry in `crates/galaxy-sim/src/content/catalog.rs` (give it rings, lava, oceans, or bioluminescence—it automatically appears in the Galactic Atlas HUD!).
-- **Sculpt wilder mountains:** Tweak `max_terrain_relief` in `content/catalog.rs` or the ridged-noise frequencies in `sample_terrain()` inside `crates/galaxy-sim/src/sim/terrain.rs`.
+- **Invent a new planet:** Add a `[[systems.planets]]` entry in `crates/galaxy-sim/src/content/catalog.toml` with a unique slug `id` (give it rings, lava, oceans, or bioluminescence—it automatically appears in the Galactic Atlas HUD once the catalog validates!).
+- **Sculpt wilder mountains:** Tweak `max_terrain_relief` in `crates/galaxy-sim/src/content/catalog.toml` or the ridged-noise frequencies in `sample_terrain()` inside `crates/galaxy-sim/src/sim/terrain.rs`.
 - **Change atmosphere or lava colors:** Edit `TERRAIN_FS` or `SKY_DOME_FS` inside `crates/galaxy-sim/src/render/shaders.rs` (or the GLSL modules under `crates/galaxy-sim/src/render/shaders/`).
 - **Choreograph a new flyover scene:** Add a variant to `CinematicScene` in `crates/galaxy-sim/src/content/scenes.rs` and its choreography in `crates/galaxy-sim/src/camera/director.rs`—the HUD Scenes menu reads `get_cinematic_scenes()` (including order and shortcut metadata) dynamically from Rust, so your new scene shows up automatically!
 - **Change bridge payloads or action/zoom metadata:** Edit the DTOs in `crates/galaxy-sim/src/sim/bridge.rs`, run `npm run contract:generate` to refresh `src/engine/bridge.generated.ts`, update any runtime decoder fields in `src/engine/bridge.ts`, and run `npm run contract:check` + `npm run test:unit`.
