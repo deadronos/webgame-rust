@@ -1,6 +1,7 @@
 use glam::DVec3;
-use web_sys::{WebGl2RenderingContext as Gl, WebGlBuffer, WebGlVertexArrayObject};
+use web_sys::WebGl2RenderingContext as Gl;
 
+use crate::gl::{self, Buffer, Mesh};
 use crate::math::{crater_field, fbm3d, ridged_fbm3d, smoothstep};
 use crate::universe::{PlanetArchetype, PlanetDef};
 
@@ -242,10 +243,9 @@ fn cube_uv_to_sphere(face: u8, u: f64, v: f64) -> DVec3 {
 }
 
 /// GPU-uploaded mesh for a single quadtree patch.
-pub struct PatchGpu {
-    pub vao: WebGlVertexArrayObject,
-    pub vbo: WebGlBuffer,
-    pub center_local: DVec3,
+pub(crate) struct PatchGpu {
+    pub(crate) mesh: Mesh,
+    pub(crate) center_local: DVec3,
 }
 
 /// A node in one of the 6 cube-sphere quadtrees.
@@ -290,32 +290,24 @@ impl QuadNode {
         }
     }
 
-    fn free_gpu(&mut self, gl: &Gl) {
-        if let Some(gpu) = self.gpu.take() {
-            gl.delete_vertex_array(Some(&gpu.vao));
-            gl.delete_buffer(Some(&gpu.vbo));
+    fn free_gpu(&mut self) {
+        if let Some(mut gpu) = self.gpu.take() {
+            gpu.mesh.destroy();
         }
         if let Some(children) = &mut self.children {
             for child in children.iter_mut() {
-                child.free_gpu(gl);
+                child.free_gpu();
             }
         }
     }
 }
 
-/// Draw call descriptor emitted by `PlanetQuadtree::collect_visible`.
-pub struct VisiblePatch<'a> {
-    pub vao: &'a WebGlVertexArrayObject,
-    pub center_local: DVec3,
-}
-
 /// Adaptive 6-face Cube-Sphere Quadtree for a single focused planet.
 pub struct PlanetQuadtree {
-    gl: Gl,
     pub planet_id: usize,
     pub system_index: usize,
     roots: Vec<QuadNode>,
-    shared_ibo: WebGlBuffer,
+    shared_ibo: Buffer,
     index_count: i32,
     destroyed: bool,
     pub active_patch_count: usize,
@@ -342,15 +334,10 @@ impl PlanetQuadtree {
             }
         }
 
-        let shared_ibo = gl
-            .create_buffer()
-            .ok_or_else(|| "Failed to create quadtree IBO".to_string())?;
-        gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(&shared_ibo));
-        unsafe {
-            let view = js_sys::Uint16Array::view(&indices);
-            gl.buffer_data_with_array_buffer_view(Gl::ELEMENT_ARRAY_BUFFER, &view, Gl::STATIC_DRAW);
-        }
-        gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, None);
+        let shared_ibo = Buffer::new(gl, "quadtree IBO")?;
+        shared_ibo.bind_element();
+        shared_ibo.upload_u16_element(&indices);
+        Buffer::unbind_element(gl);
 
         let mut roots = Vec::with_capacity(6);
         for face in 0..6 {
@@ -362,16 +349,14 @@ impl PlanetQuadtree {
                 }
                 Err(err) => {
                     for root in &mut roots {
-                        root.free_gpu(gl);
+                        root.free_gpu();
                     }
-                    gl.delete_buffer(Some(&shared_ibo));
                     return Err(err);
                 }
             }
         }
 
         Ok(Self {
-            gl: gl.clone(),
             planet_id: planet.id,
             system_index,
             roots,
@@ -417,20 +402,29 @@ impl PlanetQuadtree {
         Ok(())
     }
 
-    /// Collect all visible leaf patches for rendering this frame.
-    pub fn collect_visible(&mut self, cam_local: DVec3) -> Vec<VisiblePatch<'_>> {
+    /// Visit all visible leaf patches for rendering this frame without allocating a list.
+    pub fn for_each_visible<F>(&mut self, cam_local: DVec3, mut visit: F)
+    where
+        F: FnMut(&Mesh, DVec3),
+    {
         let cam_dist = cam_local.length().max(1.00001);
         let cam_dir = cam_local / cam_dist;
         let horizon_cos = (0.84 / cam_dist).clamp(0.0, 0.84);
 
-        let mut out = Vec::with_capacity(220);
+        let mut count = 0usize;
         let mut max_depth = 0u8;
         for root in &self.roots {
-            collect_node(root, cam_dir, horizon_cos, &mut out, &mut max_depth);
+            visit_node(
+                root,
+                cam_dir,
+                horizon_cos,
+                &mut visit,
+                &mut count,
+                &mut max_depth,
+            );
         }
-        self.active_patch_count = out.len();
+        self.active_patch_count = count;
         self.max_active_depth = max_depth;
-        out
     }
 
     pub fn destroy(&mut self) {
@@ -439,9 +433,9 @@ impl PlanetQuadtree {
         }
         self.destroyed = true;
         for root in &mut self.roots {
-            root.free_gpu(&self.gl);
+            root.free_gpu();
         }
-        self.gl.delete_buffer(Some(&self.shared_ibo));
+        self.shared_ibo.destroy();
     }
 }
 
@@ -474,7 +468,7 @@ fn quadtree_action(depth: u8, size: f64, visible_hemisphere: bool, dist: f64) ->
 #[allow(clippy::too_many_arguments)]
 fn update_node(
     gl: &Gl,
-    shared_ibo: &WebGlBuffer,
+    shared_ibo: &Buffer,
     node: &mut QuadNode,
     planet: &PlanetDef,
     cam_local: DVec3,
@@ -539,20 +533,23 @@ fn update_node(
         && let Some(mut children) = node.children.take()
     {
         for child in children.iter_mut() {
-            child.free_gpu(gl);
+            child.free_gpu();
         }
     }
 
     Ok(())
 }
 
-fn collect_node<'a>(
-    node: &'a QuadNode,
+fn visit_node<F>(
+    node: &QuadNode,
     cam_dir: DVec3,
     horizon_cos: f64,
-    out: &mut Vec<VisiblePatch<'a>>,
+    visit: &mut F,
+    count: &mut usize,
     max_depth: &mut u8,
-) {
+) where
+    F: FnMut(&Mesh, DVec3),
+{
     let angular_margin = (node.size * 1.15).min(1.65);
     if node.depth >= 1 && node.center_dir.dot(cam_dir) < (horizon_cos - angular_margin) {
         return;
@@ -562,17 +559,15 @@ fn collect_node<'a>(
         && let Some(children) = &node.children
     {
         for child in children.iter() {
-            collect_node(child, cam_dir, horizon_cos, out, max_depth);
+            visit_node(child, cam_dir, horizon_cos, visit, count, max_depth);
         }
         return;
     }
 
     if let Some(gpu) = &node.gpu {
         *max_depth = (*max_depth).max(node.depth);
-        out.push(VisiblePatch {
-            vao: &gpu.vao,
-            center_local: gpu.center_local,
-        });
+        *count += 1;
+        visit(&gpu.mesh, gpu.center_local);
     }
 }
 
@@ -580,7 +575,7 @@ fn collect_node<'a>(
 /// in `f64`, convert to patch-local `f32` offsets, and upload to WebGL2 VAO/VBO.
 fn build_patch_gpu(
     gl: &Gl,
-    shared_ibo: &WebGlBuffer,
+    shared_ibo: &Buffer,
     node: &QuadNode,
     planet: &PlanetDef,
 ) -> Result<PatchGpu, String> {
@@ -665,50 +660,15 @@ fn build_patch_gpu(
         }
     }
 
-    let vao = gl
-        .create_vertex_array()
-        .ok_or_else(|| "Failed to create patch VAO".to_string())?;
-    let vbo = match gl.create_buffer() {
-        Some(vbo) => vbo,
-        None => {
-            gl.delete_vertex_array(Some(&vao));
-            return Err("Failed to create patch VBO".to_string());
-        }
-    };
+    let mesh = Mesh::upload_with_shared_ibo(
+        gl,
+        &vertices,
+        &gl::TERRAIN_PATCH_LAYOUT,
+        shared_ibo,
+        "terrain patch",
+    )?;
 
-    gl.bind_vertex_array(Some(&vao));
-    gl.bind_buffer(Gl::ARRAY_BUFFER, Some(&vbo));
-    unsafe {
-        let view = js_sys::Float32Array::view(&vertices);
-        gl.buffer_data_with_array_buffer_view(Gl::ARRAY_BUFFER, &view, Gl::STATIC_DRAW);
-    }
-    gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, Some(shared_ibo));
-
-    let stride = (FLOATS_PER_VERTEX * std::mem::size_of::<f32>()) as i32;
-    // location 0: pos_rel (vec3)
-    gl.enable_vertex_attrib_array(0);
-    gl.vertex_attrib_pointer_with_i32(0, 3, Gl::FLOAT, false, stride, 0);
-    // location 1: normal (vec3)
-    gl.enable_vertex_attrib_array(1);
-    gl.vertex_attrib_pointer_with_i32(1, 3, Gl::FLOAT, false, stride, 12);
-    // location 2: unit_dir (vec3)
-    gl.enable_vertex_attrib_array(2);
-    gl.vertex_attrib_pointer_with_i32(2, 3, Gl::FLOAT, false, stride, 24);
-    // location 3: elevation (float)
-    gl.enable_vertex_attrib_array(3);
-    gl.vertex_attrib_pointer_with_i32(3, 1, Gl::FLOAT, false, stride, 36);
-    // location 4: biome (float)
-    gl.enable_vertex_attrib_array(4);
-    gl.vertex_attrib_pointer_with_i32(4, 1, Gl::FLOAT, false, stride, 40);
-
-    gl.bind_vertex_array(None);
-    gl.bind_buffer(Gl::ARRAY_BUFFER, None);
-
-    Ok(PatchGpu {
-        vao,
-        vbo,
-        center_local,
-    })
+    Ok(PatchGpu { mesh, center_local })
 }
 
 #[cfg(test)]
