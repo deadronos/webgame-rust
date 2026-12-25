@@ -41,8 +41,8 @@
 use glam::DVec3;
 use serde::Serialize;
 
-use crate::math::smoothstep;
-use crate::universe::{PlanetArchetype, StarSystem};
+use crate::sim::math::smoothstep;
+use crate::sim::universe::{PlanetArchetype, StarSystem};
 
 /// Kilometres per astronomical unit (IAU 2012 exact definition).
 pub const KM_PER_AU: f64 = 149_597_870.7;
@@ -375,8 +375,8 @@ impl ScaleSample {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sim::universe::GalaxyUniverse;
     use crate::test_universe;
-    use crate::universe::GalaxyUniverse;
 
     fn assert_close(actual: f64, expected: f64, eps: f64) {
         assert!(
@@ -474,8 +474,8 @@ mod tests {
         );
 
         let sample_at = |planet_index: usize,
-                         planet: &crate::universe::PlanetDef,
-                         system: &crate::universe::StarSystem,
+                         planet: &crate::sim::universe::PlanetDef,
+                         system: &crate::sim::universe::StarSystem,
                          alt: f64| {
             let p_pos = system.body_position_au(planet_index, 0.0);
             let dir = if p_pos.length_squared() > 0.0 {
@@ -537,8 +537,8 @@ mod tests {
     fn readme_galaxy_reach_is_reachable_for_every_body_at_max_zoom() {
         let universe = test_universe();
         let max_sample = |planet_index: usize,
-                          planet: &crate::universe::PlanetDef,
-                          system: &crate::universe::StarSystem,
+                          planet: &crate::sim::universe::PlanetDef,
+                          system: &crate::sim::universe::StarSystem,
                           toward_star: bool| {
             let p_pos = system.body_position_au(planet_index, 0.0);
             let dir = if p_pos.length_squared() > 0.0 {
