@@ -11,6 +11,7 @@ use glam::{DMat3, DVec3, Mat3, Mat4, Vec3};
 use web_sys::WebGl2RenderingContext as Gl;
 
 use self::gl::{ColorFbo, GlState, Mesh, Program, Renderbuffer, VertexArray};
+use self::materials::PlanetMaterial;
 use self::meshes::{
     ORBIT_PATH_SAMPLES, OrbitPathRange, build_orbit_path_mesh, build_uv_sphere,
     collect_orbit_path_vertices, upload_nebulae, upload_stars,
@@ -29,6 +30,7 @@ use crate::sim::transform::planet_rotation_pair;
 use crate::sim::universe::{GalaxyUniverse, PlanetDef, StarSystem};
 
 mod gl;
+mod materials;
 mod meshes;
 mod resources;
 mod shaders;
@@ -414,6 +416,9 @@ impl Renderer {
             self.gl.bind_framebuffer(Gl::FRAMEBUFFER, Some(scene_fbo));
         }
         self.gl.viewport(0, 0, render_w, render_h);
+        // `gl.clear(DEPTH_BUFFER_BIT)` is masked by the current depth write mask, and the
+        // previous frame's fullscreen post pass leaves depth writes disabled.
+        self.state.set_depth_mask(true);
         self.gl.clear_color(0.0, 0.0, 0.0, 1.0);
         self.gl.clear(Gl::COLOR_BUFFER_BIT | Gl::DEPTH_BUFFER_BIT);
 
@@ -549,6 +554,9 @@ impl Renderer {
         // PASS 2: STAR SYSTEM (Star, Orbits, Distant Planets, Moons, Rings)
         // =========================================================================
         if system_alpha > 0.005 {
+            // Depth writes were disabled by Pass 1; re-enable them so the depth clear applies
+            // and stale sky/previous-frame depth cannot occlude distant planets and rings.
+            self.state.set_depth_mask(true);
             self.gl.clear(Gl::DEPTH_BUFFER_BIT);
             self.state.set_depth_test(true);
             self.state.set_depth_mask(true);
@@ -705,6 +713,7 @@ impl Renderer {
             let vp_p = proj_p * view_rot;
             let planet_offset_f = (-frame.cam_rel_planet_radii).as_vec3();
 
+            self.state.set_depth_mask(true);
             self.gl.clear(Gl::DEPTH_BUFFER_BIT);
             self.state.set_depth_test(true);
             self.state.set_depth_mask(true);
@@ -744,6 +753,7 @@ impl Renderer {
                     .set_blend_func(Gl::SRC_ALPHA, Gl::ONE_MINUS_SRC_ALPHA);
             }
 
+            let material = PlanetMaterial::from_planet(focused_planet);
             self.prog_terrain.bind(&mut self.state);
             self.prog_terrain.set_mat4(&self.gl, "uViewProj", &vp_p);
             self.prog_terrain.set_mat3(&self.gl, "uPlanetRot", &rot_f);
@@ -756,80 +766,12 @@ impl Renderer {
                 "uPlanetCenterRelCam",
                 (-frame.cam_rel_planet_radii).as_vec3(),
             );
-            self.prog_terrain.set_i32(
-                &self.gl,
-                "uArchetype",
-                focused_planet.archetype.code() as i32,
-            );
             // World clock: ocean waves, lava pulses and bioluminescence freeze on pause/scales.
             self.prog_terrain
                 .set_f32(&self.gl, "uTime", frame.sim_time as f32);
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uHasOcean",
-                if focused_planet.has_ocean { 1.0 } else { 0.0 },
-            );
-            self.prog_terrain.set_vec3(
-                &self.gl,
-                "uOceanDeep",
-                Vec3::from_array(focused_planet.ocean_deep_color),
-            );
-            self.prog_terrain.set_vec3(
-                &self.gl,
-                "uOceanShallow",
-                Vec3::from_array(focused_planet.ocean_shallow_color),
-            );
-            self.prog_terrain.set_vec3(
-                &self.gl,
-                "uAtmoColor",
-                Vec3::from_array(focused_planet.atmo_color),
-            );
-            self.prog_terrain.set_vec3(
-                &self.gl,
-                "uSunsetColor",
-                Vec3::from_array(focused_planet.atmo_sunset_color),
-            );
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uAtmoDensity",
-                if focused_planet.has_atmosphere {
-                    focused_planet.atmo_density
-                } else {
-                    0.0
-                },
-            );
+            material.apply(&self.gl, &self.prog_terrain);
             self.prog_terrain
                 .set_f32(&self.gl, "uAtmoBlend", atmo_blend);
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uHasCityLights",
-                if focused_planet.has_city_lights {
-                    1.0
-                } else {
-                    0.0
-                },
-            );
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uHasLava",
-                if focused_planet.has_lava { 1.0 } else { 0.0 },
-            );
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uHasBiolum",
-                if focused_planet.has_biolum { 1.0 } else { 0.0 },
-            );
-            self.prog_terrain.set_f32(
-                &self.gl,
-                "uHasRings",
-                if focused_planet.has_rings { 1.0 } else { 0.0 },
-            );
-            self.prog_terrain
-                .set_f32(&self.gl, "uRingInner", focused_planet.ring_inner);
-            self.prog_terrain
-                .set_f32(&self.gl, "uRingOuter", focused_planet.ring_outer);
-            self.prog_terrain
-                .set_f32(&self.gl, "uSeed", (focused_planet.seed % 10000) as f32);
             self.prog_terrain
                 .set_f32(&self.gl, "uTerrainDetail", effective.terrain_detail as f32);
             self.prog_terrain.set_f32(
@@ -1078,6 +1020,7 @@ impl Renderer {
         self.state.set_blend(false);
         self.state.set_depth_mask(true);
 
+        let material = PlanetMaterial::from_planet(p);
         self.prog_distant_planet.bind(&mut self.state);
         self.prog_distant_planet
             .set_mat4(&self.gl, "uViewProj", view_proj);
@@ -1091,34 +1034,10 @@ impl Renderer {
             .set_vec3(&self.gl, "uSunDir", sun_dir);
         self.prog_distant_planet
             .set_vec3(&self.gl, "uSunColor", Vec3::from_array(star_color));
-        self.prog_distant_planet.set_vec3(
-            &self.gl,
-            "uAccentColor",
-            Vec3::from_array(p.accent_color),
-        );
-        self.prog_distant_planet
-            .set_vec3(&self.gl, "uAtmoColor", Vec3::from_array(p.atmo_color));
-        self.prog_distant_planet.set_vec3(
-            &self.gl,
-            "uSunsetColor",
-            Vec3::from_array(p.atmo_sunset_color),
-        );
-        self.prog_distant_planet.set_f32(
-            &self.gl,
-            "uAtmoDensity",
-            if p.has_atmosphere {
-                p.atmo_density
-            } else {
-                0.0
-            },
-        );
-        self.prog_distant_planet
-            .set_i32(&self.gl, "uArchetype", p.archetype.code() as i32);
-        // World clock: gas-giant band drift freezes on pause/scales.
+        // World clock: gas-giant band drift and surface features freeze on pause/scales.
         self.prog_distant_planet
             .set_f32(&self.gl, "uTime", sim_time as f32);
-        self.prog_distant_planet
-            .set_f32(&self.gl, "uSeed", (p.seed % 10000) as f32);
+        material.apply(&self.gl, &self.prog_distant_planet);
 
         self.draw_unit_sphere();
     }

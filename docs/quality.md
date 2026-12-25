@@ -33,9 +33,15 @@ Visual/cost meaning:
   performs roughly 1/8 of High's bloom blur texel work; Balanced roughly 1/4.
 - **Shader detail** feeds `uTerrainDetail` / `uSkyDetail` into the shared FBM helpers
   (`1..4` octaves; `1.0` resolves to the authored 4-octave count) and gates the terrain
-  finite-difference micro-normal bump (`uTerrainBump`). Performance keeps recognizable biomes,
+  finite-difference micro-normal bump (`uTerrainBump`). `uAlpha` remains the independent near/far
+  LOD crossfade opacity from `sim::lod`. Performance keeps recognizable biomes,
   lighting, clouds, rings, and atmospheres while dropping the three extra micro-bump FBM
   evaluations and compressing every micro FBM to 1 octave.
+- **Shared planet material across detail tiers and paths**: `render/materials.rs` and
+  `render/shaders/common/material.glsl` keep the authored per-archetype palettes, ocean/atmosphere
+  colors, emissive city/lava/bioluminescence, ring shadows, lighting/limb treatment, and gas-giant
+  bands identical between the focused terrain shader, the distant/non-focused sphere (including
+  the LOD far base), and every quality tier. Detail tiers change sampling budget, not world identity.
 - **Star/nebula/sky-star fractions** reduce submitted point counts without recreating VBOs
   (hero-system landmark stars are first in the galaxy buffer and always included). Point-size
   multipliers/clamps reduce additive overdraw from 26 px stars and 420 px nebula billboards.

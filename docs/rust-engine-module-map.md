@@ -39,9 +39,10 @@ lib.rs  (thin wasm-bindgen GalaxyEngine facade; re-exports sim::bridge for contr
   - `render/mod.rs`: `Renderer` orchestration and sky/galaxy, star-system, focused-planet near/far handoff, and HDR post-process passes, including shared planet draw helpers, quality/capability application, adaptive frame-time feeding, and tier-cache teardown.
   - `render/gl.rs`: owned GL wrappers (`Program`, `Mesh`, `Buffer`, `VertexArray`, `Texture`, `Renderbuffer`, `Framebuffer`, `ColorFbo`), vertex layouts, uniform-name normalization/cache, state tracking/snapshots, and shared draw helpers.
   - `render/resources.rs`: renderer-owned cached ring meshes and post-process target groups.
+  - `render/materials.rs`: single-source per-archetype planet material palettes, authored color/feature flags, and shared uniform upload (`PlanetMaterial`) consumed by both near terrain and distant/non-focused planet shaders.
   - `render/meshes.rs`: CPU mesh builders and static GPU uploads for stars, nebulae, spheres, orbit paths, and rings (sub-range point draws support quality fractions).
   - `render/terrain.rs`: GL quadtree patch resources, quality-selected patch grid resolution, max depth/build-budget updates, split/merge crossfades, visibility traversal, and vertex upload from `sim::terrain` CPU buffers through `render::gl`.
-  - `render/shaders.rs` + `render/shaders/**/*.glsl`: compile-time composed GLSL ES 3.00 shader modules and shared chunks.
+  - `render/shaders.rs` + `render/shaders/**/*.glsl`: compile-time composed GLSL ES 3.00 shader modules and shared chunks (including `common/material.glsl` used by both planet surface shaders and quality detail/LOD alpha hooks).
 - **`lib.rs`** — wasm-bindgen boundary only: owns `GalaxyEngine`, requests the canvas WebGL2 context, loads/validates the catalog via `GalaxyUniverse::try_generate`, wires `CameraController` + `Renderer`, validates/clamps bridge commands (including `set_quality_tier` levels 0..=3), feeds sanitized frame time to adaptive scaling in `tick`, exposes metadata (`get_systems_catalog`, `get_cinematic_scenes`, `get_zoom_presets`, `get_hud_metadata`) and live telemetry (including quality/adaptive/HDR state), and keeps `pub use crate::sim::bridge` for the contract generator/test path.
 
 ## Dependency rules

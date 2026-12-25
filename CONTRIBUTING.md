@@ -101,7 +101,8 @@ npm run test:e2e
   - `content/catalog.rs` + `content/catalog.toml`: declarative star-system/planet catalog loading, defaults, slug/parent resolution, and malformed-catalog validation (parent cycles/order, rings, colors, orbits, moon bounds, duplicate seeds).
   - `content/scenes.rs`: scene catalog metadata (order/shortcut fields) matching the `CinematicScene` enum, plus `HudMetadata` generation from shared limits and scene shortcuts; add selection/choreography in `camera/director.rs` when adding a scene.
   - `render/gl.rs`: vertex layouts, uniform name normalization/cache, GL state tracking/snapshots, and shared draw helpers.
-  - `render/shaders.rs`: composed GLSL header/order checks and shared noise/color chunk deduplication guards. GLSL sources live under `crates/galaxy-sim/src/render/shaders/`; see [docs/shaders.md](docs/shaders.md) for layout and how to edit/add materials.
+  - `render/shaders.rs`: composed GLSL header/order checks, shared noise/color/material chunk deduplication guards, near/far material delegation guards, and quality detail uniform hooks. GLSL sources live under `crates/galaxy-sim/src/render/shaders/`; see [docs/shaders.md](docs/shaders.md) for layout and how to edit/add materials.
+  - `render/materials.rs`: single-source per-archetype planet material palettes, authored color/feature preservation, and shared uniform upload for both near terrain and distant/non-focused planet programs.
   - `render/meshes.rs` + `render/resources.rs`: rendered orbit-path parity, ring-cache key quantization, and renderer resource bundle behavior.
   - `camera/*.rs`: cinematic targets, manual control handoff, reduced-motion calm/manual behavior, zoom presets, pointer/wheel/key input, terrain clearance invariants, warp transitions, deterministic cinematic pose validity, telemetry regimes/unit formatting, zoom progress, render-frame scale parity, world-space velocity estimator/reset/smoothing, pause/time-scale clock scoping, bounded delta/stepping determinism, and orbit/rotation/ornament wrap continuity.
 - `crates/galaxy-sim/tests/bridge_contract.rs`
@@ -114,6 +115,8 @@ npm run test:e2e
   - `polyfills.test.ts`: conditional popover/invoker polyfill loading and toolbar focusgroup fallback (keyboard navigation, orientation, RTL).
 - `tests/e2e/smoke.spec.ts` and `tests/e2e/accessibility.spec.ts`
   - Headless Chromium with WebGL2: loads the production bundle (compiling and linking every shader program through `Renderer::new`), verifies the canvas draws non-blank pixels with no console/page errors, verifies slider bounds/steps and shortcut help from Rust metadata, exercises zoom presets, scene switching, pause/orbits, controls sliders, HUD toggle, resize, and `beforeunload` dispose.
+  - All-archetype material/focus probe: warps every curated archetype through the atlas to system distance (distant/non-focused material path), far orbit, and near surface focus, probing live non-blank WebGL2 output with no GL/page/console errors. Committed pixel baselines are intentionally omitted because software WebGL/GPU precision and cloud/time phase make exact screenshots brittle; shared material parity is asserted deterministically in Rust (`render/materials.rs`, `render/shaders.rs`).
+  - LOD transition suite (`tests/e2e/lodTransitions.spec.ts`): near-surface focus scenes for each archetype, zoom-out/zoom-in handoff band sampling, quality tier switches, and gas-giant distant-path stability.
   - Accessibility suite: keyboard-only flight and shortcut scoping, HUD restore/inert focus, overlay focus return, reduced-motion startup/persistence, 320px portrait and landscape layouts, 200% text zoom, and `@axe-core/playwright` scans of the default HUD, Controls dialog, and Atlas popover.
 
 ## CI gates

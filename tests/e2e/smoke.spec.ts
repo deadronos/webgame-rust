@@ -306,3 +306,98 @@ test("loads, renders WebGL2, and exercises the flight deck controls", async ({ p
   expect(consoleErrors, "console errors").toEqual([]);
   expect(pageErrors, "uncaught page errors").toEqual([]);
 });
+
+test("keeps each archetype rendered at system, orbit, and surface focus", async ({ page }) => {
+  // Exercises every curated archetype through the real atlas warp flow at system distance
+  // (distant/non-focused shader path), far orbit, and near surface.
+  // Pixel baselines are intentionally not asserted here: software WebGL (SwiftShader), GPU
+  // precision, and cloud/time phase make exact screenshots brittle across CI machines. Material
+  // identity is verified deterministically in Rust (`render/materials.rs` and `render/shaders.rs`
+  // assert shared palettes/uniforms across TERRAIN_FS and DISTANT_PLANET_FS); this test verifies
+  // each path compiles, warps, and draws a live, non-blank WebGL2 frame with no errors.
+  test.setTimeout(360_000);
+
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const failedRequests: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.stack ?? String(error)));
+  page.on("console", (message) => {
+    if (message.type() === "error") consoleErrors.push(message.text());
+  });
+  page.on("requestfailed", (request) => {
+    failedRequests.push(`${request.method()} ${request.url()} (${request.failure()?.errorText})`);
+  });
+  await page.route("https://fonts.googleapis.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/css", body: "" }),
+  );
+  await page.route("https://fonts.gstatic.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "font/woff2", body: "" }),
+  );
+
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#error-banner")).toBeHidden();
+  await expect(page.locator("#metric-altitude")).not.toHaveText("—", { timeout: 15_000 });
+  await expect(page.locator(".planet-row")).toHaveCount(15);
+
+  const worlds = [
+    { system: 0, planet: 1, name: "Aurelia Prime", label: "Terran" },
+    { system: 0, planet: 0, name: "Pyros IV", label: "Volcanic" },
+    { system: 0, planet: 2, name: "Solis V", label: "Desert" },
+    { system: 0, planet: 3, name: "Borealis IX", label: "Glacial" },
+    { system: 0, planet: 4, name: "Hyperion", label: "Gas giant" },
+    { system: 0, planet: 5, name: "Titanis", label: "Rocky moon" },
+    { system: 1, planet: 0, name: "Vespera II", label: "Bioluminescent" },
+  ] as const;
+
+  const waitForWarp = async (planetName: string): Promise<void> => {
+    await page.waitForFunction(
+      () => (document.getElementById("cinematic-caption")?.textContent ?? "").includes("Warping"),
+      undefined,
+      { timeout: 30_000, polling: 100 },
+    );
+    await page.waitForFunction(
+      (name) => {
+        const caption = document.getElementById("cinematic-caption")?.textContent ?? "";
+        const title = document.getElementById("target-title")?.textContent ?? "";
+        return caption.includes("Free Flight") && title.includes(name);
+      },
+      planetName,
+      { timeout: 120_000, polling: 150 },
+    );
+    await page.waitForTimeout(250);
+  };
+
+  const warpViaAtlas = async (
+    world: (typeof worlds)[number],
+    actionIndex: 0 | 1,
+  ): Promise<void> => {
+    await page.locator("#btn-atlas").click();
+    const row = page.locator(
+      `.planet-row[data-sys="${world.system}"][data-planet="${world.planet}"]`,
+    );
+    await row.locator(".atlas-action").nth(actionIndex).click();
+    await waitForWarp(world.name);
+    await expect(page.locator("#target-title")).toContainText(world.name);
+  };
+
+  // Sequential warps by design: orbit, system distance (distant/non-focused material path),
+  // then near surface for each world.
+  await worlds.reduce<Promise<void>>(
+    (previous, world) =>
+      previous.then(async () => {
+        await warpViaAtlas(world, 0);
+        await expectRenderedCanvas(page, `${world.label} far orbit`);
+        await page.locator('#flight-toolbar [data-zoom="2"]').click();
+        await waitForWarp(world.name);
+        await expectRenderedCanvas(page, `${world.label} system distance`);
+        await warpViaAtlas(world, 1);
+        await expectRenderedCanvas(page, `${world.label} near surface`);
+      }),
+    Promise.resolve(),
+  );
+
+  await expect(page.locator("#error-banner")).toBeHidden();
+  expect(failedRequests, "failed network requests").toEqual([]);
+  expect(consoleErrors, "console errors").toEqual([]);
+  expect(pageErrors, "uncaught page errors").toEqual([]);
+});

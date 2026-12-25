@@ -6,6 +6,9 @@
 /// - `common/header.glsl` — `#version 300 es` + `precision highp float;` header.
 /// - `common/noise.glsl` — shared 2D/3D hashes, value noise, and the FBM loop.
 /// - `common/color.glsl` — shared luminance weights + ACES Filmic tone mapping.
+/// - `common/material.glsl` — shared planet material uniforms, archetype surface model,
+///   emissive features, ring shadows, lighting, and atmospheric limb treatment, included by
+///   both the focused terrain shader and the distant/non-focused planet shader.
 /// - `galaxy/`, `sky/`, `star/`, `terrain/`, `planets/`, `post/` — material passes.
 ///
 /// Every composed shader keeps `#version 300 es` as its first line and includes
@@ -109,8 +112,13 @@ pub const TERRAIN_VS: &str = concat!(
 pub const TERRAIN_FS: &str = concat!(
     include_str!("shaders/common/header.glsl"),
     include_str!("shaders/common/noise.glsl"),
+    include_str!("shaders/common/material.glsl"),
     include_str!("shaders/terrain/terrain.frag.glsl"),
 );
+
+/// Shared planetary material chunk included by near terrain and distant planet shaders.
+#[cfg(test)]
+pub(crate) const MATERIAL_FRAGMENT_CHUNK: &str = include_str!("shaders/common/material.glsl");
 
 /// Procedural sphere shader for Gas Giants and distant non-focused planets.
 pub const DISTANT_PLANET_VS: &str = concat!(
@@ -121,6 +129,7 @@ pub const DISTANT_PLANET_VS: &str = concat!(
 pub const DISTANT_PLANET_FS: &str = concat!(
     include_str!("shaders/common/header.glsl"),
     include_str!("shaders/common/noise.glsl"),
+    include_str!("shaders/common/material.glsl"),
     include_str!("shaders/planets/distant_planet.frag.glsl"),
 );
 
@@ -322,6 +331,102 @@ mod tests {
         assert!(
             terrain_body.contains("terrainNoise3("),
             "TERRAIN_FS must route direct 3D noise through its seeded wrapper"
+        );
+    }
+
+    #[test]
+    fn shared_material_chunk_is_embedded_verbatim_once_in_both_planet_shaders() {
+        let material_chunk = include_str!("shaders/common/material.glsl");
+        assert_eq!(MATERIAL_FRAGMENT_CHUNK, material_chunk);
+
+        for (name, source) in [
+            ("TERRAIN_FS", TERRAIN_FS),
+            ("DISTANT_PLANET_FS", DISTANT_PLANET_FS),
+        ] {
+            assert_eq!(
+                source.matches(material_chunk).count(),
+                1,
+                "{name} must embed the shared material chunk exactly once"
+            );
+            for line in material_chunk
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("uniform "))
+            {
+                assert_eq!(
+                    source.matches(line).count(),
+                    1,
+                    "{name} must declare `{line}` exactly once through the shared material chunk"
+                );
+            }
+        }
+        for (name, source) in FRAGMENT_SHADERS {
+            if *name == "TERRAIN_FS" || *name == "DISTANT_PLANET_FS" {
+                continue;
+            }
+            assert!(
+                !source.contains(material_chunk),
+                "{name} must not embed the shared planet material chunk"
+            );
+        }
+    }
+
+    #[test]
+    fn near_and_far_planet_shaders_delegate_to_shared_material_helpers() {
+        let terrain = include_str!("shaders/terrain/terrain.frag.glsl");
+        let distant = include_str!("shaders/planets/distant_planet.frag.glsl");
+
+        for (name, body) in [("TERRAIN_FS", terrain), ("DISTANT_PLANET_FS", distant)] {
+            for helper in [
+                "planetSurfaceColor(",
+                "planetLavaEmission(",
+                "planetCityLightsEmissive(",
+                "planetBiolumEmissive(",
+                "planetRingShadow(",
+                "planetDirectLight(",
+                "planetAmbientLight(",
+                "planetLimbScatter(",
+                "planetDayMask(",
+                "planetTwilight(",
+                "planetDiffuse(",
+                "planetSpecular(",
+                "planetOceanFresnel(",
+            ] {
+                assert!(
+                    body.contains(helper),
+                    "{name} must delegate to shared material helper `{helper}`"
+                );
+            }
+            for forbidden in [
+                "uniform int uArchetype",
+                "uniform float uHas",
+                "uniform vec3 uMat",
+                "uniform vec3 uOcean",
+                "uniform vec3 uAtmoColor",
+                "uniform vec3 uSunsetColor",
+            ] {
+                assert!(
+                    !body.contains(forbidden),
+                    "{name} must not redeclare shared material uniform `{forbidden}`"
+                );
+            }
+            for old_palette in [
+                "vec3(0.04, 0.16, 0.38)",
+                "vec3(0.18, 0.42, 0.20)",
+                "vec3(0.10, 0.08, 0.09)",
+                "vec3(0.76, 0.69, 0.50)",
+                "vec3(0.09, 0.26, 0.11)",
+                "vec3(1.6, 0.18, 0.02)",
+            ] {
+                assert!(
+                    !body.contains(old_palette),
+                    "{name} must not hard-code palette color `{old_palette}`; define it in render/materials.rs"
+                );
+            }
+        }
+        assert!(
+            distant.contains("planetGasGiantColor("),
+            "DISTANT_PLANET_FS must shade gas giants with the shared material palette"
         );
     }
 
