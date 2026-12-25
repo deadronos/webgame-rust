@@ -260,6 +260,7 @@ export const sampleHudMetadata: HudMetadata = {
   initial_scene_id: 0,
   initial_paused: false,
   initial_show_orbits: true,
+  default_reduce_motion: false,
 };
 
 export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): TelemetrySnapshot {
@@ -284,6 +285,7 @@ export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): Telem
     paused: false,
     show_orbits: true,
     bloom_strength: 0.42,
+    reduce_motion: false,
     active_patches: 128,
     max_lod_depth: 7,
     zoom_progress: 0.4567,
@@ -301,6 +303,7 @@ export interface HudClientCalls {
   readonly setPaused: boolean[];
   readonly setShowOrbits: boolean[];
   readonly setBloomStrength: number[];
+  readonly setReduceMotion: boolean[];
 }
 
 export interface FakeHudData {
@@ -326,6 +329,7 @@ export function createFakeHudClient(data: FakeHudData = {}): {
     setPaused: [],
     setShowOrbits: [],
     setBloomStrength: [],
+    setReduceMotion: [],
   };
   let telemetry = data.telemetry ?? makeTelemetry();
   const metadata = data.metadata ?? sampleHudMetadata;
@@ -370,6 +374,14 @@ export function createFakeHudClient(data: FakeHudData = {}): {
     setBloomStrength: (strength) => {
       calls.setBloomStrength.push(strength);
       telemetry = { ...telemetry, bloom_strength: strength };
+    },
+    setReduceMotion: (reduce) => {
+      calls.setReduceMotion.push(reduce);
+      telemetry = {
+        ...telemetry,
+        reduce_motion: reduce,
+        ...(reduce && telemetry.mode !== "manual" ? { mode: "manual", cinematic_id: -1 } : {}),
+      };
     },
   };
 

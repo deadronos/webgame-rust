@@ -1,9 +1,23 @@
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/space-grotesk/latin-500.css";
+import "@fontsource/space-grotesk/latin-600.css";
+import "@fontsource/space-grotesk/latin-700.css";
+import "@fontsource/jetbrains-mono/latin-400.css";
+import "@fontsource/jetbrains-mono/latin-500.css";
 import "./styles.css";
 
 import { GalaxyClient } from "./engine/galaxyClient.ts";
 import { normalizeError } from "./errors.ts";
 import { FlightDeckHud } from "./ui/hud.ts";
 import { initPlatformPolyfills, installPolyfillFallbacks } from "./ui/polyfills.ts";
+import {
+  getSafeLocalStorage,
+  prefersReducedMotion,
+  readStoredReduceMotion,
+  resolveInitialReduceMotion,
+} from "./ui/preferences.ts";
 
 function showErrorBanner(message: string): void {
   const banner = document.getElementById("error-banner");
@@ -58,8 +72,13 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
+    const initialReduceMotion = resolveInitialReduceMotion(
+      getSafeLocalStorage(),
+      prefersReducedMotion(),
+    );
     client = await GalaxyClient.create({
       canvas,
+      reduceMotion: initialReduceMotion,
       onTelemetry: (snapshot) => {
         hud?.updateTelemetry(snapshot);
       },
@@ -89,6 +108,21 @@ async function bootstrap(): Promise<void> {
     hud = new FlightDeckHud(client);
     if (!polyfills.allReady) {
       hud.announce("Some optional interface controls are unavailable on this browser.");
+    }
+
+    if (typeof window.matchMedia === "function") {
+      const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const handleMotionPreferenceChange = (event: MediaQueryListEvent): void => {
+        if (stopped) return;
+        // An explicit in-product choice is persisted and takes precedence over system changes.
+        if (readStoredReduceMotion(getSafeLocalStorage()) !== null) return;
+        client?.setReduceMotion(event.matches);
+      };
+      if (typeof motionQuery.addEventListener === "function") {
+        motionQuery.addEventListener("change", handleMotionPreferenceChange, {
+          signal: lifecycle.signal,
+        });
+      }
     }
 
     window.addEventListener("beforeunload", handleBeforeUnload);

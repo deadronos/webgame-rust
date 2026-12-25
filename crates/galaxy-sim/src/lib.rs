@@ -203,6 +203,12 @@ impl GalaxyEngine {
     pub fn set_bloom_strength(&mut self, strength: f32) {
         self.camera.bloom_strength = clamp_bloom_strength(strength);
     }
+
+    /// Enable or disable reduced camera motion. When enabled, the camera leaves continuous
+    /// cinematic/warp motion for a calm manual pose and future scene launches stay static.
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.camera.set_reduce_motion(reduce);
+    }
 }
 
 fn validate_body_indices(

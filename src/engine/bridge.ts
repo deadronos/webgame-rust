@@ -301,6 +301,10 @@ export function decodeHudMetadata(value: unknown): HudMetadata {
       record["initial_show_orbits"],
       "hud_metadata.initial_show_orbits",
     ),
+    default_reduce_motion: expectBoolean(
+      record["default_reduce_motion"],
+      "hud_metadata.default_reduce_motion",
+    ),
   };
 }
 
@@ -362,6 +366,7 @@ export function decodeTelemetry(value: unknown): TelemetrySnapshot {
     paused: expectBoolean(record["paused"], "telemetry.paused"),
     show_orbits: expectBoolean(record["show_orbits"], "telemetry.show_orbits"),
     bloom_strength: expectNumber(record["bloom_strength"], "telemetry.bloom_strength"),
+    reduce_motion: expectBoolean(record["reduce_motion"], "telemetry.reduce_motion"),
     active_patches: expectInteger(record["active_patches"], "telemetry.active_patches"),
     max_lod_depth: expectInteger(record["max_lod_depth"], "telemetry.max_lod_depth"),
     zoom_progress: zoomProgress,

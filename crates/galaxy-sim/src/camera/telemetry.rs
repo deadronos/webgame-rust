@@ -154,6 +154,7 @@ impl CameraController {
             paused: self.paused,
             show_orbits: self.show_orbits,
             bloom_strength: f64::from(self.bloom_strength),
+            reduce_motion: self.reduce_motion,
             active_patches,
             max_lod_depth,
             zoom_progress,

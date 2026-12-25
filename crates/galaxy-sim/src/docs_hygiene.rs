@@ -30,6 +30,7 @@ use crate::test_universe;
 const DOC_FILES: &[&str] = &[
     "README.md",
     "CONTRIBUTING.md",
+    "docs/accessibility.md",
     "docs/architecture.md",
     "docs/how-rust-and-typescript-work-together.md",
     "docs/rust-engine-module-map.md",

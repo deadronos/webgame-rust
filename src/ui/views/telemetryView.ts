@@ -7,6 +7,7 @@ export interface TelemetryElements {
   readonly metricAltitude: HTMLElement;
   readonly metricSpeed: HTMLElement;
   readonly metricLod: HTMLElement;
+  readonly scaleTrack: HTMLElement;
   readonly scaleFill: HTMLElement;
   readonly scaleThumb: HTMLElement;
   readonly caption: HTMLElement;
@@ -24,11 +25,21 @@ export function renderTelemetry(elements: TelemetryElements, telemetry: Telemetr
       : "Orbital / Deep";
 
   const pct = `${(telemetry.zoom_progress * 100).toFixed(1)}%`;
+  const pctRounded = Math.round(telemetry.zoom_progress * 100);
   elements.scaleFill.style.width = pct;
   elements.scaleThumb.style.left = pct;
+  elements.scaleTrack.setAttribute("aria-valuenow", String(pctRounded));
+  elements.scaleTrack.setAttribute(
+    "aria-valuetext",
+    `${telemetry.scale_regime_label} · ${telemetry.altitude_display} · ${pctRounded}%`,
+  );
   elements.caption.textContent = telemetry.cinematic_caption;
 }
 
 export function renderStatus(status: HTMLElement, message: string): void {
-  status.textContent = message;
+  const trimmed = message.trim();
+  if (trimmed.length === 0 || status.textContent === trimmed) {
+    return;
+  }
+  status.textContent = trimmed;
 }

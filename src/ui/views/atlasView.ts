@@ -110,6 +110,11 @@ export function renderAtlasView(
           Number(row.dataset["sys"]) === systemIndex &&
           Number(row.dataset["planet"]) === planetIndex;
         row.classList.toggle("is-active", active);
+        if (active) {
+          row.setAttribute("aria-current", "true");
+        } else {
+          row.removeAttribute("aria-current");
+        }
       });
     },
   };

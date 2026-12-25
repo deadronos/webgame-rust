@@ -13,14 +13,14 @@ Zoom continuously from **120,000+ light-years** above a barred spiral galaxy of 
   - **Stabilized Cinematic Camera & 7 Curated Flyovers**: *Grand Galactic Odyssey*, *Aurelia Sunset Flyover*, *Borealis Ring-Shadow Skim*, *Pyros Caldera Magma Run*, *Titanis Under Hyperion*, *Vespera Bioluminescent Dusk*, and *Spiral Galaxy Panorama*.
 - **Modern Web Tooling**
   - **TypeScript 7** (`tsc`), **Vite 8**, **oxlint**, and **oxfmt**.
-  - Accessible, metadata-driven flight-deck HUD with Galactic Atlas & Scenes popovers, engine-authoritative control state (sliders, shortcuts, help, pause/orbit/bloom state), and seamless manual takeover.
+  - Accessible, metadata-driven flight-deck HUD with Galactic Atlas & Scenes popovers, engine-authoritative control state (sliders, shortcuts, help, pause/orbit/bloom/reduced-motion state), safe-area responsive layout, self-hosted fonts, and seamless manual takeover.
 
 ## How It Works
 
 New to Rust + WebAssembly in the browser? Read the hobbyist guide:
 **[docs/how-rust-and-typescript-work-together.md](./docs/how-rust-and-typescript-work-together.md)**
 
-For the Rust crate layout and dependency direction, see the **[Rust engine module map](./docs/rust-engine-module-map.md)**. For coordinate/scale frames, clock contracts, WASM data flow, render/GPU ownership, and extension points, see **[docs/architecture.md](./docs/architecture.md)**.
+For the Rust crate layout and dependency direction, see the **[Rust engine module map](./docs/rust-engine-module-map.md)**. For coordinate/scale frames, clock contracts, WASM data flow, render/GPU ownership, and extension points, see **[docs/architecture.md](./docs/architecture.md)**. For HUD contrast, self-hosted fonts, reduced-motion behavior, focus management, and automated accessibility checks, see **[docs/accessibility.md](./docs/accessibility.md)**.
 
 ### Scale Model
 
@@ -80,7 +80,8 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full test layout, version pins,
 
 - **Mouse / touch:** Scroll or pinch for logarithmic zoom (`120 kly+` ↔ surface) · Left-drag to orbit/glide · Right-drag (or `Shift`+drag) to tilt horizon pitch
 - **Keyboard:** `1`–`7` jump to cinematic flyovers · `W`/`S`/`A`/`D` (or arrow keys) / `Q`/`E` (+ `Shift` boost) free-fly · `C` toggle cinematic · `N` next scene · `Space` pause/resume world simulation (camera & starfield continue) · `O` toggle orbit lines · `H` hide/show HUD
-- **HUD:** Toolbar buttons `Cinematic`, `Next Scene`, zoom presets `Surface`/`Orbit`/`System`/`Galaxy`, `Pause`/`Resume`, `Orbits`, `Atlas`, `Scenes`, `Controls`, and `Hide HUD`. The Controls dialog renders slider limits/defaults/formatting and shortcut help from engine metadata (`get_hud_metadata()`): `World Time Scale`: `0–200×` (default `1.0×`, step `0.5×`); `HDR Bloom Intensity`: `0–1.5` (default `0.42`, step `0.02`). Telemetry drives pressed/label state and values (`time_scale`, `paused`, `show_orbits`, `bloom_strength`, `mode`, `selected_scene_id`); pausing announces `World simulation paused`.
+- **HUD:** Toolbar buttons `Cinematic`, `Next Scene`, zoom presets `Surface`/`Orbit`/`System`/`Galaxy`, `Pause`/`Resume`, `Orbits`, `Atlas`, `Scenes`, `Controls`, and `Hide HUD`. The Controls dialog renders slider limits/defaults/formatting, **Reduce camera motion**, and shortcut help from engine metadata (`get_hud_metadata()`): `World Time Scale`: `0–200×` (default `1.0×`, step `0.5×`); `HDR Bloom Intensity`: `0–1.5` (default `0.42`, step `0.02`). Telemetry drives pressed/label state and values (`time_scale`, `paused`, `show_orbits`, `bloom_strength`, `mode`, `selected_scene_id`, `reduce_motion`); pausing announces `World simulation paused`.
+- **Reduced motion & keyboard focus:** `prefers-reduced-motion: reduce` starts in calm manual flight instead of continuous cinematic movement, and the Controls dialog's persisted **Reduce camera motion** setting overrides it per device. The canvas is keyboard-focusable with visible focus, `H` hides/shows the HUD with focus transfer to the restore chip and back, and overlays restore focus to their trigger. See [docs/accessibility.md](./docs/accessibility.md).
 
 ## Deployment
 

@@ -81,8 +81,121 @@ fn new_camera_starts_in_grand_odyssey_cinematic() {
     assert_eq!(c.paused, DEFAULT_PAUSED);
     assert_eq!(c.time_scale, DEFAULT_TIME_SCALE);
     assert_eq!(c.bloom_strength, DEFAULT_BLOOM_STRENGTH as f32);
+    assert!(!c.reduce_motion);
     assert_eq!(c.key_mask, 0);
     assert!(c.warp.is_none());
+}
+
+#[test]
+fn reduce_motion_stops_cinematic_and_keeps_scene_launch_calm() {
+    let universe = test_universe();
+    let mut c = CameraController::new();
+    assert!(!c.reduce_motion);
+
+    c.set_reduce_motion(true);
+    assert!(c.reduce_motion);
+    assert_eq!(c.mode, CameraMode::Manual);
+    assert!(c.warp.is_none());
+
+    // No-input reduced-motion manual flight holds a static pose (the first step settles the
+    // manual look-at orientation, then the pose stays fixed).
+    c.step(0.05, universe);
+    c.step(0.05, universe);
+    let pose = c.cam_rel_planet;
+    let forward = c.cam_forward;
+    for _ in 0..12 {
+        c.step(0.05, universe);
+    }
+    assert!((c.cam_rel_planet - pose).length() < 1e-9);
+    assert!((c.cam_forward - forward).length() < 1e-9);
+    assert_eq!(c.mode, CameraMode::Manual);
+    assert!(c.telemetry(universe, 0, 0).reduce_motion);
+
+    // Starting a scene under reduced motion skips the flyover/entry transfer, lands on the
+    // scene's opening composition, and settles through the deterministic manual handoff blend.
+    assert!(
+        c.alt_radii > 1.0,
+        "precondition: calm startup is high altitude"
+    );
+    c.start_cinematic(CinematicScene::AureliaCanyon, universe);
+    assert_eq!(c.mode, CameraMode::Manual);
+    assert!(c.manual_blend.is_some());
+    assert_eq!(c.system_index, 0);
+    assert_eq!(c.planet_index, 1);
+    assert!(
+        c.alt_radii < 1.0,
+        "reduced-motion scene launch should jump to its surface opening composition, got alt {}",
+        c.alt_radii
+    );
+    for _ in 0..55 {
+        c.step(0.05, universe);
+    }
+    assert_eq!(c.mode, CameraMode::Manual);
+    assert!(c.manual_blend.is_none(), "handoff blend should finish");
+    let scene_pose = c.cam_rel_planet;
+    let scene_forward = c.cam_forward;
+    for _ in 0..12 {
+        c.step(0.05, universe);
+    }
+    let drift = (c.cam_rel_planet - scene_pose).length();
+    assert!(
+        drift < 1e-4,
+        "reduced-motion scene pose should stay calm (only tiny terrain-clearance tracking), got {drift}"
+    );
+    assert!((c.cam_forward - scene_forward).length() < 1e-9);
+
+    // Manual input still works while reduced motion is enabled.
+    let altitude_before = c.alt_radii;
+    c.set_key(1, true);
+    c.step(0.05, universe);
+    c.set_key(1, false);
+    assert!(c.alt_radii < altitude_before);
+
+    // Disabling the preference restores normal continuous cinematic playback.
+    c.set_reduce_motion(false);
+    assert!(!c.telemetry(universe, 0, 0).reduce_motion);
+    c.start_cinematic(CinematicScene::GrandOdyssey, universe);
+    c.step(0.05, universe);
+    assert_eq!(c.mode, CameraMode::Cinematic);
+    c.step(0.05, universe);
+    assert_eq!(c.mode, CameraMode::Cinematic);
+    assert!(c.cinematic_time > 0.0);
+}
+
+#[test]
+fn reduce_motion_takeover_is_pose_exact_then_blends_calm() {
+    let universe = test_universe();
+    let mut c = CameraController::new();
+    c.step(0.05, universe);
+    c.step(0.05, universe);
+    assert_eq!(c.mode, CameraMode::Cinematic);
+    assert!(c.cinematic_time > 0.0);
+
+    let captured = c.capture_pose();
+    c.set_reduce_motion(true);
+    assert_eq!(c.mode, CameraMode::Manual);
+    assert!(c.warp.is_none());
+    // Takeover captures the exact rendered pose for the handoff blend (no one-frame jump).
+    assert!((c.cam_rel_planet - captured.cam_rel_planet).length() < 1e-12);
+    assert!((c.cam_forward - captured.cam_forward).length() < 1e-12);
+    assert!((c.cam_up - captured.cam_up).length() < 1e-12);
+    assert!(c.manual_blend.is_some());
+
+    for _ in 0..25 {
+        c.step(0.05, universe);
+    }
+    assert!(
+        c.manual_blend.is_none(),
+        "handoff blend should complete in ~1 s"
+    );
+    let calm_pose = c.cam_rel_planet;
+    let calm_forward = c.cam_forward;
+    for _ in 0..12 {
+        c.step(0.05, universe);
+    }
+    assert!((c.cam_rel_planet - calm_pose).length() < 1e-9);
+    assert!((c.cam_forward - calm_forward).length() < 1e-9);
+    assert_eq!(c.mode, CameraMode::Manual);
 }
 
 #[test]
@@ -655,11 +768,13 @@ fn telemetry_reports_regimes_altitudes_and_zoom_progress() {
     controls.time_scale = 12.5;
     controls.show_orbits = false;
     controls.bloom_strength = 0.75;
+    controls.reduce_motion = true;
     let t = controls.telemetry(universe, 0, 0);
     assert!(t.paused);
     assert!((t.time_scale - 12.5).abs() < 1e-12);
     assert!(!t.show_orbits);
     assert!((t.bloom_strength - 0.75).abs() < 1e-6);
+    assert!(t.reduce_motion);
 
     // Zoom progress follows the documented logarithmic scale and clamps.
     let mut progress = manual_camera(0, 1, scale::MIN_ALT_RADII);

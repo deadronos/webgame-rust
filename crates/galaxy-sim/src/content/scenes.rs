@@ -4,9 +4,9 @@ use serde::Serialize;
 
 use crate::sim::bridge::{
     BLOOM_STRENGTH_DECIMALS, BLOOM_STRENGTH_MAX, BLOOM_STRENGTH_MIN, BLOOM_STRENGTH_STEP,
-    DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_SHOW_ORBITS, DEFAULT_TIME_SCALE, HelpEntry,
-    HudCommandId, HudMetadata, SceneSummary, ShortcutBinding, SliderMetadata, TIME_SCALE_DECIMALS,
-    TIME_SCALE_MAX, TIME_SCALE_MIN, TIME_SCALE_STEP,
+    DEFAULT_BLOOM_STRENGTH, DEFAULT_PAUSED, DEFAULT_REDUCE_MOTION, DEFAULT_SHOW_ORBITS,
+    DEFAULT_TIME_SCALE, HelpEntry, HudCommandId, HudMetadata, SceneSummary, ShortcutBinding,
+    SliderMetadata, TIME_SCALE_DECIMALS, TIME_SCALE_MAX, TIME_SCALE_MIN, TIME_SCALE_STEP,
 };
 use crate::sim::scale;
 
@@ -220,6 +220,7 @@ pub fn hud_metadata_for_scenes(scenes: &[SceneSummary]) -> HudMetadata {
         initial_scene_id: default_scene_id(),
         initial_paused: DEFAULT_PAUSED,
         initial_show_orbits: DEFAULT_SHOW_ORBITS,
+        default_reduce_motion: DEFAULT_REDUCE_MOTION,
     }
 }
 
@@ -291,6 +292,7 @@ mod tests {
         assert_eq!(metadata.initial_scene_id, 0);
         assert_eq!(metadata.initial_paused, DEFAULT_PAUSED);
         assert_eq!(metadata.initial_show_orbits, DEFAULT_SHOW_ORBITS);
+        assert_eq!(metadata.default_reduce_motion, DEFAULT_REDUCE_MOTION);
 
         let mut codes: Vec<&str> = metadata
             .shortcuts

@@ -20,6 +20,14 @@ const MANUAL_HANDOFF_BLEND_SECONDS: f64 = 1.0;
 const MANUAL_BLEND_FLOOR_CLEARANCE: f64 = 0.002;
 
 impl CameraController {
+    /// Enable/disable reduced camera motion. Enabling it immediately leaves cinematic/warp
+    /// continuous motion for a seamless calm manual pose; manual flight remains available.
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
+        if reduce && self.mode != CameraMode::Manual {
+            self.take_manual_control();
+        }
+    }
     pub fn take_manual_control(&mut self) {
         if self.mode != CameraMode::Manual {
             // Capture the exact rendered pose for the handoff blend, then sync spherical orbit
@@ -136,12 +144,16 @@ impl CameraController {
         self.pitch += (self.target_pitch - self.pitch) * smooth;
 
         // Auto-tilt camera smoothly toward the horizon as you descend near a planet's surface!
-        let auto_horizon =
+        // Reduced-motion manual flight keeps the horizon stable unless the user explicitly tilts it.
+        let auto_horizon = if self.reduce_motion {
+            0.0
+        } else {
             (1.0 - smoothstep(
                 scale::AUTO_HORIZON_START_ALT_RADII,
                 scale::AUTO_HORIZON_FULL_ALT_RADII,
                 self.alt_radii,
-            )) * 1.18;
+            )) * 1.18
+        };
         let desired_horizon = (auto_horizon + self.target_horizon_pitch).clamp(-0.15, 1.45);
         self.horizon_pitch += (desired_horizon - self.horizon_pitch) * smooth;
         self.roll += (0.0 - self.roll) * smooth;
