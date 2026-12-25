@@ -132,10 +132,12 @@ Primitive numbers (`f64`, `u32`, `bool`) pass straight through WebAssembly CPU r
 For richer structured data—like the Star Atlas catalog (fetched once at startup) or the HUD telemetry readout (fetched ~9 times/sec)—Rust derives `serde::Serialize` on normal structs and converts them into plain JavaScript objects:
 
 ```rust
-// Rust
-#[derive(Serialize)]
-pub struct Telemetry {
+// Rust (crates/galaxy-sim/src/bridge.rs)
+#[derive(Serialize, ts_rs::TS)]
+pub struct TelemetrySnapshot {
     pub planet_name: String,
+    pub planet_archetype: PlanetArchetype,
+    pub planet_archetype_label: String,
     pub altitude_display: String,
     pub active_patches: usize,
     // ...
@@ -146,7 +148,7 @@ pub fn get_telemetry(&self) -> Result<JsValue, JsValue> {
 }
 ```
 
-On the TypeScript side, `src/engine/types.ts` defines matching `readonly` interfaces (`TelemetrySnapshot`, `SystemSummary`, `SceneSummary`) so `src/ui/hud.ts` gets full autocomplete and strict type safety.
+On the TypeScript side, the bridge DTOs are not hand-mirrored: `crates/galaxy-sim/src/bridge.rs` defines the Rust payloads/enums with `ts-rs`, and `npm run contract:generate` writes `src/engine/bridge.generated.ts` (committed). `src/engine/types.ts` simply re-exports those generated types, while `src/engine/bridge.ts` validates/decodes every payload at the WASM boundary and throws a `BridgeContractError` on schema drift or malformed enums. `npm run contract:check` (and `cargo test`) fails if the generated contract is stale. HUD views consume a narrow `HudClient` interface and engine-provided metadata (planet actions, scene shortcuts, zoom presets), so `src/ui/hud.ts` and `src/ui/views/*` never cast WASM results or branch on display labels.
 
 ### Memory Cleanup Bonus (`engine.free()`)
 Rust objects exposed to JS live in WebAssembly memory, which JavaScript's garbage collector doesn't automatically manage the same way as regular JS objects. That's why `GalaxyClient::dispose()` calls `this.engine.free()` on `beforeunload` to cleanly release Rust's memory.
@@ -216,5 +218,6 @@ Want to experiment and immediately see changes? Keep `npm run dev` running in on
 - **Invent a new planet:** Add a `PlanetDef` entry in `crates/galaxy-sim/src/universe.rs` (give it rings, lava, oceans, or bioluminescence—it automatically appears in the Galactic Atlas HUD!).
 - **Sculpt wilder mountains:** Tweak `max_terrain_relief` in `universe.rs` or the ridged-noise frequencies in `sample_terrain()` inside `crates/galaxy-sim/src/terrain.rs`.
 - **Change atmosphere or lava colors:** Edit `TERRAIN_FS` or `SKY_DOME_FS` inside `crates/galaxy-sim/src/shaders.rs`.
-- **Choreograph a new flyover scene:** Add a variant to `CinematicScene` in `crates/galaxy-sim/src/camera.rs`—the HUD Scenes menu reads `get_cinematic_scenes()` dynamically from Rust, so your new scene shows up automatically!
-- **Add a new HUD button or slider:** Expose a `#[wasm_bindgen]` setter on `GalaxyEngine` in `crates/galaxy-sim/src/lib.rs`, wrap it in `src/engine/galaxyClient.ts`, and wire a button in `index.html` + `src/ui/hud.ts`.
+- **Choreograph a new flyover scene:** Add a variant to `CinematicScene` in `crates/galaxy-sim/src/camera.rs`—the HUD Scenes menu reads `get_cinematic_scenes()` (including order and shortcut metadata) dynamically from Rust, so your new scene shows up automatically!
+- **Change bridge payloads or action/zoom metadata:** Edit the DTOs in `crates/galaxy-sim/src/bridge.rs`, run `npm run contract:generate` to refresh `src/engine/bridge.generated.ts`, update any runtime decoder fields in `src/engine/bridge.ts`, and run `npm run contract:check` + `npm run test:unit`.
+- **Add a new HUD button or slider:** Expose a `#[wasm_bindgen]` setter on `GalaxyEngine` in `crates/galaxy-sim/src/lib.rs`, wrap it in `src/engine/galaxyClient.ts` (implementing `HudClient`), and wire it through the small view modules in `src/ui/views/`.

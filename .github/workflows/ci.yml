@@ -57,6 +57,9 @@ jobs:
       - name: Build Rust WebAssembly package
         run: npm run wasm:build
 
+      - name: Verify generated TypeScript bridge contract
+        run: npm run contract:check
+
       - name: Typecheck (TypeScript 7), lint (oxlint), and format check (oxfmt)
         run: npm run check
 

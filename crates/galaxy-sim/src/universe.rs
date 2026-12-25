@@ -1,6 +1,7 @@
 use glam::DVec3;
 use serde::Serialize;
 
+use crate::bridge::{PlanetSummary, SystemSummary, planet_actions};
 use crate::math::{Rng, spectral_color};
 use crate::scale::{KM_PER_AU, planet_physical_radius_au};
 
@@ -158,7 +159,8 @@ impl OrbitalElements {
 }
 
 /// Visual & geological archetype for a planet or moon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
 pub enum PlanetArchetype {
     Terran,
     Volcanic,
@@ -406,30 +408,6 @@ pub struct GalaxyNebula {
     pub seed: f32,
 }
 
-/// Serializable metadata sent to the TypeScript UI.
-#[derive(Clone, Debug, Serialize)]
-pub struct SystemSummary {
-    pub index: usize,
-    pub name: String,
-    pub sector: String,
-    pub spectral_class: String,
-    pub star_color_hex: String,
-    pub planets: Vec<PlanetSummary>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct PlanetSummary {
-    pub index: usize,
-    pub name: String,
-    pub subtitle: String,
-    pub archetype: String,
-    pub radius_km: f64,
-    pub orbit_au: f64,
-    pub has_rings: bool,
-    pub is_moon: bool,
-    pub accent_hex: String,
-}
-
 pub fn rgb_to_hex(c: [f32; 3]) -> String {
     let r = (c[0].clamp(0.0, 1.0) * 255.0).round() as u8;
     let g = (c[1].clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -483,12 +461,14 @@ impl GalaxyUniverse {
                         index: i,
                         name: p.name.clone(),
                         subtitle: p.subtitle.clone(),
-                        archetype: p.archetype.label().to_string(),
+                        archetype: p.archetype,
+                        archetype_label: p.archetype.label().to_string(),
                         radius_km: p.radius_km,
                         orbit_au: p.orbit.semi_major_axis_au,
                         has_rings: p.has_rings,
                         is_moon: p.parent_index.is_some(),
                         accent_hex: rgb_to_hex(p.accent_color),
+                        actions: planet_actions(&p.name, p.archetype),
                     })
                     .collect(),
             })
@@ -1394,11 +1374,19 @@ mod tests {
                 let def = &source.planets[pidx];
                 assert_eq!(planet.index, pidx);
                 assert_eq!(planet.name, def.name);
-                assert_eq!(planet.archetype, def.archetype.label());
+                assert_eq!(planet.archetype, def.archetype);
+                assert_eq!(planet.archetype_label, def.archetype.label());
                 assert_eq!(planet.radius_km, def.radius_km);
                 assert_eq!(planet.orbit_au, def.orbit.semi_major_axis_au);
                 assert_eq!(planet.has_rings, def.has_rings);
                 assert_eq!(planet.is_moon, def.parent_index.is_some());
+                assert_eq!(planet.actions.len(), 2);
+                for action in &planet.actions {
+                    assert!(!action.label.is_empty());
+                    assert!(!action.announcement.is_empty());
+                    assert!(action.target_alt_radii.is_finite());
+                    assert!(action.target_alt_radii > 0.0);
+                }
             }
         }
 

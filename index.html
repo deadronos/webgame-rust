@@ -55,12 +55,7 @@
 
       <!-- Top-Right Continuous Scale Gauge -->
       <aside class="scale-panel glass-panel" aria-label="Seamless scale zoom indicator">
-        <div class="scale-labels">
-          <button type="button" class="scale-step" data-zoom="0">Surface</button>
-          <button type="button" class="scale-step" data-zoom="1">Orbit</button>
-          <button type="button" class="scale-step" data-zoom="2">System</button>
-          <button type="button" class="scale-step" data-zoom="3">Galaxy</button>
-        </div>
+        <div id="scale-zoom-presets" class="scale-labels"></div>
         <div class="scale-track" aria-hidden="true">
           <div id="scale-fill" class="scale-fill"></div>
           <div id="scale-thumb" class="scale-thumb"></div>
@@ -103,20 +98,7 @@
 
           <span role="separator" aria-orientation="vertical"></span>
 
-          <div role="group" aria-label="Scale presets">
-            <button type="button" class="tb-btn" data-zoom="0" title="Dive to planet surface">
-              Surface
-            </button>
-            <button type="button" class="tb-btn" data-zoom="1" title="Planetary orbit view">
-              Orbit
-            </button>
-            <button type="button" class="tb-btn" data-zoom="2" title="Star system overview">
-              System
-            </button>
-            <button type="button" class="tb-btn" data-zoom="3" title="Full spiral galaxy">
-              Galaxy
-            </button>
-          </div>
+          <div id="toolbar-zoom-presets" role="group" aria-label="Scale presets"></div>
 
           <span role="separator" aria-orientation="vertical"></span>
 

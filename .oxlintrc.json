@@ -6,7 +6,7 @@
     "suspicious": "warn",
     "perf": "warn"
   },
-  "ignorePatterns": ["src/wasm-pkg/**", "dist/**", "target/**"],
+  "ignorePatterns": ["src/wasm-pkg/**", "src/engine/bridge.generated.ts", "dist/**", "target/**"],
   "rules": {
     "no-console": "off"
   }

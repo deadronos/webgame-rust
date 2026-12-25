@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type { GalaxyClient } from "../../src/engine/galaxyClient.ts";
+import type { HudClient, ZoomPresetLevel } from "../../src/ui/hudContract.ts";
 import type {
+  PlanetAction,
+  PlanetArchetype,
   SceneSummary,
   SystemSummary,
   TelemetrySnapshot,
-  ZoomPreset,
+  ZoomPresetSummary,
 } from "../../src/engine/types.ts";
 
 export function loadIndexHtmlBody(): void {
@@ -27,6 +29,28 @@ export function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+function actionsFor(planetName: string, archetype: PlanetArchetype): PlanetAction[] {
+  const isGasGiant = archetype === "gas_giant";
+  return [
+    {
+      id: "orbit",
+      label: "Orbit",
+      preset_level: 1,
+      target_alt_radii: 2.1,
+      announcement: `Warping to ${planetName} orbit`,
+      is_primary: false,
+    },
+    {
+      id: "surface",
+      label: isGasGiant ? "Skim" : "Surface",
+      preset_level: 0,
+      target_alt_radii: isGasGiant ? 0.85 : 0.012,
+      announcement: `Descending toward ${planetName} surface`,
+      is_primary: true,
+    },
+  ];
+}
+
 export const sampleSystems: readonly SystemSummary[] = [
   {
     index: 0,
@@ -39,45 +63,53 @@ export const sampleSystems: readonly SystemSummary[] = [
         index: 0,
         name: "Pyros IV",
         subtitle: "Tectonic Magma & Obsidian Calderas",
-        archetype: "Volcanic Caldera",
+        archetype: "volcanic",
+        archetype_label: "Volcanic Caldera",
         radius_km: 4_820,
         orbit_au: 0.58,
         has_rings: false,
         is_moon: false,
         accent_hex: "#ff6b2e",
+        actions: actionsFor("Pyros IV", "volcanic"),
       },
       {
         index: 1,
         name: "Aurelia Prime",
         subtitle: "Alpine Archipelagos & Sunlit Oceans",
-        archetype: "Terran Archipelago",
+        archetype: "terran",
+        archetype_label: "Terran Archipelago",
         radius_km: 6_540,
         orbit_au: 1.08,
         has_rings: false,
         is_moon: false,
         accent_hex: "#4dbcff",
+        actions: actionsFor("Aurelia Prime", "terran"),
       },
       {
         index: 2,
         name: "Titanis",
         subtitle: "Cratered Horizon Moon of Hyperion",
-        archetype: "Cratered Moon",
+        archetype: "rocky_moon",
+        archetype_label: "Cratered Moon",
         radius_km: 2_680,
         orbit_au: 0.00614982015248697,
         has_rings: false,
         is_moon: true,
         accent_hex: "#c2ccdd",
+        actions: actionsFor("Titanis", "rocky_moon"),
       },
       {
         index: 3,
         name: "Hyperion",
         subtitle: "Colossal Ringed Gas Giant",
-        archetype: "Banded Gas Giant",
+        archetype: "gas_giant",
+        archetype_label: "Banded Gas Giant",
         radius_km: 46_000,
         orbit_au: 3.45,
         has_rings: true,
         is_moon: false,
         accent_hex: "#f2c68a",
+        actions: actionsFor("Hyperion", "gas_giant"),
       },
     ],
   },
@@ -92,12 +124,14 @@ export const sampleSystems: readonly SystemSummary[] = [
         index: 0,
         name: "Vespera II",
         subtitle: "Bioluminescent Trenches & Violet Seas",
-        archetype: "Bioluminescent Ocean",
+        archetype: "bioluminescent",
+        archetype_label: "Bioluminescent Ocean",
         radius_km: 7_150,
         orbit_au: 1.35,
         has_rings: true,
         is_moon: false,
         accent_hex: "#3debd1",
+        actions: actionsFor("Vespera II", "bioluminescent"),
       },
     ],
   },
@@ -106,18 +140,58 @@ export const sampleSystems: readonly SystemSummary[] = [
 export const sampleScenes: readonly SceneSummary[] = [
   {
     id: 0,
+    order: 0,
+    shortcut_code: "Digit1",
+    shortcut_label: "1",
     name: "Grand Galactic Odyssey",
     description: "Seamless plunge from 95,000 ly down to Aurelia's sunlit ridges",
   },
   {
     id: 1,
+    order: 1,
+    shortcut_code: "Digit2",
+    shortcut_label: "2",
     name: "Aurelia Sunset Flyover",
     description: "Low-altitude golden-hour swoop across Alpine peaks",
   },
   {
     id: 2,
+    order: 2,
+    shortcut_code: "Digit3",
+    shortcut_label: "3",
     name: "Borealis Ring-Shadow Skim",
     description: "Glacial canyon skim beneath towering icy planetary rings",
+  },
+];
+
+export const sampleZoomPresets: readonly ZoomPresetSummary[] = [
+  {
+    id: "surface",
+    level: 0,
+    label: "Surface",
+    title: "Dive to planet surface",
+    announcement: "Zooming to Surface scale",
+  },
+  {
+    id: "orbit",
+    level: 1,
+    label: "Orbit",
+    title: "Planetary orbit view",
+    announcement: "Zooming to Orbit scale",
+  },
+  {
+    id: "system",
+    level: 2,
+    label: "System",
+    title: "Star system overview",
+    announcement: "Zooming to System scale",
+  },
+  {
+    id: "galaxy",
+    level: 3,
+    label: "Galaxy",
+    title: "Full spiral galaxy",
+    announcement: "Zooming to Galaxy scale",
   },
 ];
 
@@ -129,8 +203,10 @@ export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): Telem
     planet_index: 1,
     planet_name: "Aurelia Prime",
     planet_subtitle: "Alpine Archipelagos & Sunlit Oceans",
-    planet_archetype: "Terran Archipelago",
-    scale_regime: "Planetary Orbit",
+    planet_archetype: "terran",
+    planet_archetype_label: "Terran Archipelago",
+    scale_regime: "planetary_orbit",
+    scale_regime_label: "Planetary Orbit",
     altitude_display: "7420 km",
     speed_display: "12.3 km/s",
     mode: "cinematic",
@@ -146,18 +222,28 @@ export function makeTelemetry(overrides: Partial<TelemetrySnapshot> = {}): Telem
 }
 
 export interface HudClientCalls {
-  readonly zoomPreset: ZoomPreset[];
+  readonly zoomPreset: ZoomPresetLevel[];
   readonly startCinematic: number[];
   readonly exitCinematic: number[];
   readonly warpToBody: Array<[number, number, number]>;
-  readonly warpToBodyPreset: Array<[number, number, ZoomPreset]>;
+  readonly warpToBodyPreset: Array<[number, number, ZoomPresetLevel]>;
   readonly setTimeScale: number[];
   readonly setPaused: boolean[];
   readonly setShowOrbits: boolean[];
   readonly setBloomStrength: number[];
 }
 
-export function createFakeHudClient(): { client: GalaxyClient; calls: HudClientCalls } {
+export interface FakeHudData {
+  readonly systems?: readonly SystemSummary[];
+  readonly scenes?: readonly SceneSummary[];
+  readonly zoomPresets?: readonly ZoomPresetSummary[];
+  readonly telemetry?: TelemetrySnapshot;
+}
+
+export function createFakeHudClient(data: FakeHudData = {}): {
+  client: HudClient;
+  calls: HudClientCalls;
+} {
   const calls: HudClientCalls = {
     zoomPreset: [],
     startCinematic: [],
@@ -170,38 +256,36 @@ export function createFakeHudClient(): { client: GalaxyClient; calls: HudClientC
     setBloomStrength: [],
   };
 
-  const client = {
-    getSystemsCatalog: () => sampleSystems,
-    getCinematicScenes: () => sampleScenes,
-    getTelemetry: () => makeTelemetry(),
-    zoomPreset: (level: ZoomPreset) => {
+  const client: HudClient = {
+    getSystemsCatalog: () => data.systems ?? sampleSystems,
+    getCinematicScenes: () => data.scenes ?? sampleScenes,
+    getZoomPresets: () => data.zoomPresets ?? sampleZoomPresets,
+    getTelemetry: () => data.telemetry ?? makeTelemetry(),
+    zoomPreset: (level) => {
       calls.zoomPreset.push(level);
     },
-    startCinematic: (sceneId: number) => {
+    startCinematic: (sceneId) => {
       calls.startCinematic.push(sceneId);
     },
     exitCinematic: () => {
       calls.exitCinematic.push(1);
     },
-    warpToBody: (systemIndex: number, planetIndex: number, destAltRadii: number) => {
-      calls.warpToBody.push([systemIndex, planetIndex, destAltRadii]);
-    },
-    warpToBodyPreset: (systemIndex: number, planetIndex: number, level: ZoomPreset) => {
+    warpToBodyPreset: (systemIndex, planetIndex, level) => {
       calls.warpToBodyPreset.push([systemIndex, planetIndex, level]);
     },
-    setTimeScale: (scale: number) => {
+    setTimeScale: (scale) => {
       calls.setTimeScale.push(scale);
     },
-    setPaused: (paused: boolean) => {
+    setPaused: (paused) => {
       calls.setPaused.push(paused);
     },
-    setShowOrbits: (show: boolean) => {
+    setShowOrbits: (show) => {
       calls.setShowOrbits.push(show);
     },
-    setBloomStrength: (strength: number) => {
+    setBloomStrength: (strength) => {
       calls.setBloomStrength.push(strength);
     },
-  } as unknown as GalaxyClient;
+  };
 
   return { client, calls };
 }

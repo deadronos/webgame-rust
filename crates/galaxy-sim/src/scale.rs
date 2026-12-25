@@ -39,6 +39,7 @@
 //! [`ScaleSample::derive`].
 
 use glam::DVec3;
+use serde::Serialize;
 
 use crate::math::smoothstep;
 use crate::universe::{PlanetArchetype, StarSystem};
@@ -105,7 +106,8 @@ pub const GALAXY_DISTANCE_SCALE: f64 = 4.5;
 pub const README_GALAXY_REACH_LY: f64 = 120_000.0;
 
 /// Human-readable scale regimes shown by the HUD.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
 pub enum ScaleRegime {
     AtmosphericSurface,
     PlanetaryOrbit,
