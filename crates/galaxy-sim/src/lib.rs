@@ -47,7 +47,8 @@ impl GalaxyEngine {
             .ok_or_else(|| JsValue::from_str("WebGL2 is required for Aether Galaxy Simulation"))?
             .dyn_into::<WebGl2RenderingContext>()?;
 
-        let universe = GalaxyUniverse::generate(2026_1224);
+        let universe = GalaxyUniverse::try_generate(2026_1224)
+            .map_err(|e| JsValue::from_str(&format!("Invalid universe catalog: {e}")))?;
         let renderer = Renderer::new(ctx, &universe).map_err(|e| JsValue::from_str(&e))?;
         let camera = CameraController::new();
 

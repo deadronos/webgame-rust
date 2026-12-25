@@ -22,7 +22,7 @@ lib.rs  (thin wasm-bindgen GalaxyEngine facade; re-exports sim::bridge for contr
   - `sim/bridge.rs`: single-source `serde` + `ts-rs` DTOs/enums and metadata exported to TypeScript; the generated contract test lives in `crates/galaxy-sim/tests/bridge_contract.rs`.
   - `sim/math.rs`: deterministic PRNG, noise, interpolation, and spectral-color helpers.
 - **`content/`** — authored data expressed in terms of `sim` types:
-  - `content/catalog.rs`: hero star systems, planets, moons, orbital/visual catalog literals, and default `GalaxyUniverse::generate` composition.
+  - `content/catalog.rs` + `content/catalog.toml`: declarative hero star systems, planets, and moons; deserialization, shared/archetype defaults, slug/parent resolution, structured validation, and `GalaxyUniverse::try_generate` composition with startup errors reported through the bridge.
   - `content/scenes.rs`: cinematic scene enum, labels/descriptions, and ordered/shortcut HUD scene summaries.
 - **`camera/`** — camera state and direction, with no GL state:
   - `camera/mod.rs`: `CameraController` state, deterministic `step`, velocity estimator, spherical pose, `build_render_frame`.

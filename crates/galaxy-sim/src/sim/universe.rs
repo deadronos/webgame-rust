@@ -1,5 +1,5 @@
 use glam::DVec3;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::sim::bridge::{PlanetSummary, SystemSummary, planet_actions};
 use crate::sim::math::{Rng, spectral_color};
@@ -159,7 +159,7 @@ impl OrbitalElements {
 }
 
 /// Visual & geological archetype for a planet or moon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanetArchetype {
     Terran,
@@ -198,9 +198,11 @@ impl PlanetArchetype {
 }
 
 /// Complete physical and rendering definition of a planetary body.
+///
+/// A body's runtime identity is its position in [`StarSystem::planets`]; authored slugs and
+/// parent references are resolved into this canonical order when the catalog loads.
 #[derive(Clone, Debug)]
 pub struct PlanetDef {
-    pub id: usize,
     pub name: String,
     pub subtitle: String,
     pub archetype: PlanetArchetype,
@@ -280,9 +282,10 @@ pub fn validate_moon_orbit(moon: &PlanetDef, parent: &PlanetDef) -> Result<(), S
 }
 
 /// Complete star system with host star and orbiting planets/moons.
+///
+/// A system's runtime identity is its position in [`GalaxyUniverse::systems`].
 #[derive(Clone, Debug)]
 pub struct StarSystem {
-    pub index: usize,
     pub name: String,
     pub sector: String,
     pub spectral_class: String,
@@ -426,33 +429,37 @@ pub struct GalaxyUniverse {
 impl GalaxyUniverse {
     /// Assemble a complete galaxy from a seed and an authored system catalog.
     ///
-    /// Callers that want the default curated universe use [`Self::generate`] from
-    /// `content::catalog`; keeping the assembly primitive here lets `sim` stay independent of
-    /// `content` while preserving one deterministic generation path.
-    pub(crate) fn generate_with_systems(seed: u64, systems: Vec<StarSystem>) -> Self {
+    /// Callers that want the default curated universe use `GalaxyUniverse::generate` /
+    /// `try_generate` from `content::catalog`; keeping the assembly primitive here lets `sim`
+    /// stay independent of `content` while preserving one deterministic generation path.
+    pub(crate) fn generate_with_systems(
+        seed: u64,
+        systems: Vec<StarSystem>,
+    ) -> Result<Self, String> {
         let mut rng = Rng::new(seed);
         for system in &systems {
-            if let Err(err) = system.validate_orbits() {
-                panic!("invalid orbital model in {}: {err}", system.name);
-            }
+            system
+                .validate_orbits()
+                .map_err(|err| format!("{}: {err}", system.name))?;
         }
         let stars = generate_spiral_galaxy_stars(&mut rng, &systems);
         let nebulae = generate_galaxy_nebulae(&mut rng);
         let background_stars = generate_sky_dome_stars(&mut rng);
 
-        Self {
+        Ok(Self {
             stars,
             nebulae,
             systems,
             background_stars,
-        }
+        })
     }
 
     pub fn summaries(&self) -> Vec<SystemSummary> {
         self.systems
             .iter()
-            .map(|sys| SystemSummary {
-                index: sys.index,
+            .enumerate()
+            .map(|(system_index, sys)| SystemSummary {
+                index: system_index,
                 name: sys.name.clone(),
                 sector: sys.sector.clone(),
                 spectral_class: sys.spectral_class.clone(),

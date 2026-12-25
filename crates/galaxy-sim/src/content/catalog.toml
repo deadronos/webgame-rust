@@ -1,0 +1,387 @@
+# Curated hero-system and planet catalog for AETHER.
+#
+# Edit this file to add or tune star systems, planets, and moons; orbital
+# evaluation, validation, and default resolution live in `catalog.rs` and
+# `sim::universe`. Planet fields omitted here inherit shared/archetype defaults:
+# - atmosphere on by default; clouds on for all archetypes except gas giants/moons
+# - oceans/lava/bioluminescence enabled by archetype
+# - gas giants default to minimal terrain relief; other archetypes to 0.035
+# - ring, cloud, ocean feature fields default off/zero; accent color is required
+# - moons reference their parent by stable catalog slug (`parent = "hyperion"`)
+#   and may express semi-major axis in parent radii
+
+[[systems]]
+id = "helios-prime"
+name = "Helios Prime"
+sector = "Orion Spur"
+spectral_class = "G2V Golden Main-Sequence"
+galaxy_pos_ly = [19800.0, 140.0, 14200.0]
+star_color = [1.0, 0.91, 0.72]
+star_radius_au = 0.085
+luminosity = 1.15
+
+  [[systems.planets]]
+  id = "pyros-iv"
+  name = "Pyros IV"
+  subtitle = "Tectonic Magma & Obsidian Calderas"
+  archetype = "volcanic"
+  seed = 7001
+  radius_km = 4820.0
+  orbit = { semi_major_axis_au = 0.58, mean_motion_rad_per_s = 0.042, mean_anomaly_epoch_rad = 0.9, inclination_rad = 0.05 }
+  axial_tilt = 0.12
+  rotation_speed = 0.015
+  atmo_color = [0.95, 0.36, 0.12]
+  atmo_sunset_color = [1.0, 0.22, 0.06]
+  atmo_density = 0.92
+  cloud_coverage = 0.34
+  cloud_color = [0.35, 0.24, 0.22]
+  sea_level = -0.08
+  max_terrain_relief = 0.040
+  accent_color = [1.0, 0.42, 0.18]
+
+  [[systems.planets]]
+  id = "aurelia-prime"
+  name = "Aurelia Prime"
+  subtitle = "Alpine Archipelagos & Sunlit Oceans"
+  archetype = "terran"
+  seed = 42019
+  radius_km = 6540.0
+  orbit = { semi_major_axis_au = 1.08, mean_motion_rad_per_s = 0.022, mean_anomaly_epoch_rad = 2.35, inclination_rad = 0.02 }
+  axial_tilt = 0.36
+  rotation_speed = 0.011
+  atmo_color = [0.24, 0.58, 1.0]
+  atmo_sunset_color = [1.0, 0.46, 0.18]
+  atmo_density = 1.05
+  atmo_height_ratio = 0.085
+  cloud_coverage = 0.48
+  cloud_color = [0.98, 0.99, 1.0]
+  sea_level = 0.02
+  ocean_deep_color = [0.02, 0.10, 0.28]
+  ocean_shallow_color = [0.06, 0.44, 0.56]
+  has_city_lights = true
+  max_terrain_relief = 0.034
+  accent_color = [0.30, 0.74, 1.0]
+
+  [[systems.planets]]
+  id = "solis-v"
+  name = "Solis V"
+  subtitle = "Red Sandstone Rifts & Mesa Canyons"
+  archetype = "desert"
+  seed = 91234
+  radius_km = 5210.0
+  orbit = { semi_major_axis_au = 1.65, mean_motion_rad_per_s = 0.014, mean_anomaly_epoch_rad = 4.1, inclination_rad = 0.04 }
+  axial_tilt = 0.42
+  rotation_speed = 0.013
+  atmo_color = [0.92, 0.58, 0.32]
+  atmo_sunset_color = [0.85, 0.32, 0.48]
+  atmo_density = 0.72
+  atmo_height_ratio = 0.068
+  cloud_coverage = 0.16
+  cloud_color = [0.96, 0.84, 0.72]
+  sea_level = -0.45
+  max_terrain_relief = 0.038
+  accent_color = [0.94, 0.56, 0.32]
+
+  [[systems.planets]]
+  id = "borealis-ix"
+  name = "Borealis IX"
+  subtitle = "Ringed Sapphire Glaciers & Ice Ridges"
+  archetype = "glacial"
+  seed = 33408
+  radius_km = 7420.0
+  orbit = { semi_major_axis_au = 2.38, mean_motion_rad_per_s = 0.009, mean_anomaly_epoch_rad = 5.55, inclination_rad = 0.06 }
+  axial_tilt = 0.44
+  rotation_speed = 0.009
+  has_rings = true
+  ring_inner = 1.38
+  ring_outer = 2.48
+  ring_color = [0.76, 0.89, 1.0]
+  atmo_color = [0.38, 0.78, 1.0]
+  atmo_sunset_color = [0.74, 0.48, 0.96]
+  atmo_density = 0.88
+  atmo_height_ratio = 0.08
+  cloud_coverage = 0.32
+  cloud_color = [0.90, 0.96, 1.0]
+  sea_level = -0.14
+  ocean_deep_color = [0.04, 0.22, 0.40]
+  ocean_shallow_color = [0.28, 0.72, 0.88]
+  max_terrain_relief = 0.036
+  accent_color = [0.56, 0.88, 1.0]
+
+  [[systems.planets]]
+  id = "hyperion"
+  name = "Hyperion"
+  subtitle = "Colossal Ringed Gas Giant"
+  archetype = "gas_giant"
+  seed = 55102
+  radius_km = 46000.0
+  orbit = { semi_major_axis_au = 3.45, mean_motion_rad_per_s = 0.0055, mean_anomaly_epoch_rad = 1.15, inclination_rad = 0.03 }
+  axial_tilt = 0.46
+  rotation_speed = 0.025
+  has_rings = true
+  ring_inner = 1.32
+  ring_outer = 2.68
+  ring_color = [0.95, 0.86, 0.72]
+  atmo_color = [0.90, 0.72, 0.48]
+  atmo_sunset_color = [0.96, 0.45, 0.24]
+  atmo_density = 1.15
+  accent_color = [0.95, 0.78, 0.54]
+
+  [[systems.planets]]
+  id = "titanis"
+  name = "Titanis"
+  subtitle = "Cratered Horizon Moon of Hyperion"
+  archetype = "rocky_moon"
+  seed = 88211
+  radius_km = 2680.0
+  parent = "hyperion"
+  orbit = { semi_major_axis_parent_radii = 20.0, mean_motion_rad_per_s = 0.065, mean_anomaly_epoch_rad = 0.55, inclination_rad = 0.14 }
+  axial_tilt = 0.08
+  rotation_speed = 0.008
+  atmo_color = [0.58, 0.66, 0.84]
+  atmo_sunset_color = [0.92, 0.58, 0.34]
+  atmo_density = 0.32
+  atmo_height_ratio = 0.055
+  max_terrain_relief = 0.042
+  accent_color = [0.76, 0.80, 0.88]
+
+[[systems]]
+id = "cygnus-vela"
+name = "Cygnus Vela"
+sector = "Perseus Arm"
+spectral_class = "B2V Blue-White Giant"
+galaxy_pos_ly = [-24500.0, 280.0, 18900.0]
+star_color = [0.68, 0.84, 1.0]
+star_radius_au = 0.105
+luminosity = 1.45
+
+  [[systems.planets]]
+  id = "vespera-ii"
+  name = "Vespera II"
+  subtitle = "Bioluminescent Trenches & Violet Seas"
+  archetype = "bioluminescent"
+  seed = 61904
+  radius_km = 7150.0
+  orbit = { semi_major_axis_au = 1.35, mean_motion_rad_per_s = 0.018, mean_anomaly_epoch_rad = 1.8, inclination_rad = 0.04 }
+  axial_tilt = 0.31
+  rotation_speed = 0.012
+  has_rings = true
+  ring_inner = 1.48
+  ring_outer = 2.15
+  ring_color = [0.46, 0.88, 0.96]
+  atmo_color = [0.22, 0.86, 0.78]
+  atmo_sunset_color = [0.78, 0.28, 0.96]
+  atmo_density = 1.12
+  atmo_height_ratio = 0.09
+  cloud_coverage = 0.42
+  cloud_color = [0.80, 0.95, 1.0]
+  sea_level = 0.04
+  ocean_deep_color = [0.06, 0.04, 0.22]
+  ocean_shallow_color = [0.08, 0.56, 0.64]
+  max_terrain_relief = 0.040
+  accent_color = [0.24, 0.92, 0.82]
+
+  [[systems.planets]]
+  id = "cinder-prime"
+  name = "Cinder Prime"
+  subtitle = "Blue-Irradiated Magma World"
+  archetype = "volcanic"
+  seed = 19044
+  radius_km = 5400.0
+  orbit = { semi_major_axis_au = 0.72, mean_motion_rad_per_s = 0.036, mean_anomaly_epoch_rad = 4.2, inclination_rad = 0.07 }
+  axial_tilt = 0.18
+  rotation_speed = 0.014
+  atmo_color = [0.88, 0.40, 0.28]
+  atmo_sunset_color = [1.0, 0.28, 0.14]
+  atmo_density = 0.85
+  atmo_height_ratio = 0.07
+  cloud_coverage = 0.28
+  cloud_color = [0.40, 0.34, 0.38]
+  sea_level = -0.05
+  max_terrain_relief = 0.024
+  accent_color = [0.98, 0.44, 0.24]
+
+  [[systems.planets]]
+  id = "aethelgard"
+  name = "Aethelgard"
+  subtitle = "Frozen Azure Super-Earth"
+  archetype = "glacial"
+  seed = 77421
+  radius_km = 8800.0
+  orbit = { semi_major_axis_au = 2.45, mean_motion_rad_per_s = 0.008, mean_anomaly_epoch_rad = 0.4, inclination_rad = 0.05 }
+  axial_tilt = 0.38
+  rotation_speed = 0.01
+  atmo_color = [0.46, 0.82, 1.0]
+  atmo_sunset_color = [0.68, 0.56, 1.0]
+  atmo_density = 0.9
+  atmo_height_ratio = 0.08
+  cloud_coverage = 0.36
+  cloud_color = [0.92, 0.98, 1.0]
+  sea_level = -0.18
+  ocean_deep_color = [0.05, 0.18, 0.38]
+  ocean_shallow_color = [0.22, 0.68, 0.86]
+  max_terrain_relief = 0.019
+  accent_color = [0.62, 0.88, 1.0]
+
+[[systems]]
+id = "sagittarius-crown"
+name = "Sagittarius Crown"
+sector = "Galactic Core Rim"
+spectral_class = "K1III Amber Giant"
+galaxy_pos_ly = [4800.0, -320.0, -5600.0]
+star_color = [1.0, 0.72, 0.42]
+star_radius_au = 0.115
+luminosity = 1.3
+
+  [[systems.planets]]
+  id = "chronos"
+  name = "Chronos"
+  subtitle = "Golden Ringed Dune & Canyon World"
+  archetype = "desert"
+  seed = 51203
+  radius_km = 6900.0
+  orbit = { semi_major_axis_au = 1.24, mean_motion_rad_per_s = 0.019, mean_anomaly_epoch_rad = 3.1, inclination_rad = 0.05 }
+  axial_tilt = 0.48
+  rotation_speed = 0.01
+  has_rings = true
+  ring_inner = 1.34
+  ring_outer = 2.38
+  ring_color = [0.96, 0.78, 0.50]
+  atmo_color = [0.96, 0.66, 0.34]
+  atmo_sunset_color = [0.95, 0.30, 0.24]
+  atmo_density = 0.88
+  cloud_coverage = 0.20
+  cloud_color = [0.98, 0.86, 0.68]
+  sea_level = -0.5
+  max_terrain_relief = 0.040
+  accent_color = [0.98, 0.74, 0.42]
+
+  [[systems.planets]]
+  id = "aureon"
+  name = "Aureon"
+  subtitle = "Emerald Continents & Warm Seas"
+  archetype = "terran"
+  seed = 80112
+  radius_km = 6180.0
+  orbit = { semi_major_axis_au = 2.05, mean_motion_rad_per_s = 0.011, mean_anomaly_epoch_rad = 0.8, inclination_rad = 0.03 }
+  axial_tilt = 0.28
+  rotation_speed = 0.012
+  atmo_color = [0.34, 0.74, 0.86]
+  atmo_sunset_color = [1.0, 0.48, 0.20]
+  atmo_height_ratio = 0.082
+  cloud_coverage = 0.44
+  cloud_color = [1.0, 0.96, 0.90]
+  sea_level = 0.06
+  ocean_deep_color = [0.02, 0.14, 0.24]
+  ocean_shallow_color = [0.08, 0.52, 0.50]
+  has_city_lights = true
+  max_terrain_relief = 0.019
+  accent_color = [0.34, 0.84, 0.72]
+
+[[systems]]
+id = "lyra-rift"
+name = "Lyra Rift"
+sector = "Sagittarius Arm"
+spectral_class = "A0V Luminous White"
+galaxy_pos_ly = [11400.0, -180.0, -25600.0]
+star_color = [0.94, 0.96, 1.0]
+star_radius_au = 0.095
+luminosity = 1.35
+
+  [[systems.planets]]
+  id = "nereid"
+  name = "Nereid"
+  subtitle = "Oceanic Reefs & Volcanic Atolls"
+  archetype = "terran"
+  seed = 22481
+  radius_km = 6840.0
+  orbit = { semi_major_axis_au = 1.48, mean_motion_rad_per_s = 0.016, mean_anomaly_epoch_rad = 5.0, inclination_rad = 0.03 }
+  axial_tilt = 0.24
+  rotation_speed = 0.014
+  atmo_color = [0.22, 0.64, 1.0]
+  atmo_sunset_color = [1.0, 0.52, 0.34]
+  atmo_density = 1.08
+  atmo_height_ratio = 0.085
+  cloud_coverage = 0.52
+  cloud_color = [0.98, 0.99, 1.0]
+  sea_level = 0.16
+  ocean_deep_color = [0.01, 0.10, 0.28]
+  ocean_shallow_color = [0.04, 0.58, 0.68]
+  has_city_lights = true
+  max_terrain_relief = 0.036
+  accent_color = [0.22, 0.78, 0.96]
+
+  [[systems.planets]]
+  id = "zephyr"
+  name = "Zephyr"
+  subtitle = "Azure Storm-Banded Giant"
+  archetype = "gas_giant"
+  seed = 67811
+  radius_km = 41000.0
+  orbit = { semi_major_axis_au = 2.95, mean_motion_rad_per_s = 0.007, mean_anomaly_epoch_rad = 2.1, inclination_rad = 0.04 }
+  axial_tilt = 0.35
+  rotation_speed = 0.028
+  has_rings = true
+  ring_inner = 1.4
+  ring_outer = 2.45
+  ring_color = [0.68, 0.86, 1.0]
+  atmo_color = [0.36, 0.68, 1.0]
+  atmo_sunset_color = [0.76, 0.42, 0.96]
+  atmo_density = 1.15
+  atmo_height_ratio = 0.08
+  accent_color = [0.44, 0.74, 1.0]
+
+[[systems]]
+id = "kepler-haven"
+name = "Kepler Haven"
+sector = "Scutum-Centaurus Arm"
+spectral_class = "F5V Crisp Yellow-White"
+galaxy_pos_ly = [-18200.0, 95.0, -21400.0]
+star_color = [1.0, 0.97, 0.88]
+star_radius_au = 0.09
+luminosity = 1.25
+
+  [[systems.planets]]
+  id = "veridia"
+  name = "Veridia"
+  subtitle = "Emerald Fjords & High Alpine Peaks"
+  archetype = "terran"
+  seed = 99301
+  radius_km = 6720.0
+  orbit = { semi_major_axis_au = 1.28, mean_motion_rad_per_s = 0.017, mean_anomaly_epoch_rad = 1.4, inclination_rad = 0.02 }
+  axial_tilt = 0.30
+  rotation_speed = 0.011
+  atmo_color = [0.28, 0.62, 1.0]
+  atmo_sunset_color = [1.0, 0.44, 0.22]
+  atmo_density = 1.02
+  atmo_height_ratio = 0.084
+  cloud_coverage = 0.40
+  cloud_color = [0.98, 0.99, 1.0]
+  sea_level = -0.04
+  ocean_deep_color = [0.02, 0.12, 0.26]
+  ocean_shallow_color = [0.08, 0.48, 0.52]
+  has_city_lights = true
+  max_terrain_relief = 0.038
+  accent_color = [0.36, 0.86, 0.58]
+
+  [[systems.planets]]
+  id = "lumina"
+  name = "Lumina"
+  subtitle = "Bioluminescent Crystal Spires"
+  archetype = "bioluminescent"
+  seed = 44129
+  radius_km = 5940.0
+  orbit = { semi_major_axis_au = 2.18, mean_motion_rad_per_s = 0.010, mean_anomaly_epoch_rad = 4.7, inclination_rad = 0.06 }
+  axial_tilt = 0.40
+  rotation_speed = 0.012
+  atmo_color = [0.32, 0.72, 0.98]
+  atmo_sunset_color = [0.88, 0.34, 0.86]
+  atmo_density = 0.96
+  atmo_height_ratio = 0.085
+  cloud_coverage = 0.35
+  cloud_color = [0.86, 0.94, 1.0]
+  sea_level = 0.0
+  ocean_deep_color = [0.08, 0.05, 0.24]
+  ocean_shallow_color = [0.12, 0.54, 0.68]
+  max_terrain_relief = 0.023
+  accent_color = [0.58, 0.72, 1.0]

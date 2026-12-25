@@ -76,7 +76,7 @@ impl QuadNode {
 
 /// Adaptive 6-face Cube-Sphere Quadtree for a single focused planet.
 pub struct PlanetQuadtree {
-    pub planet_id: usize,
+    pub planet_index: usize,
     pub system_index: usize,
     roots: Vec<QuadNode>,
     shared_ibo: Buffer,
@@ -87,7 +87,12 @@ pub struct PlanetQuadtree {
 }
 
 impl PlanetQuadtree {
-    pub fn new(gl: &Gl, system_index: usize, planet: &PlanetDef) -> Result<Self, String> {
+    pub fn new(
+        gl: &Gl,
+        system_index: usize,
+        planet_index: usize,
+        planet: &PlanetDef,
+    ) -> Result<Self, String> {
         // Build shared index buffer for a PATCH_STRIDE x PATCH_STRIDE grid
         let mut indices: Vec<u16> = Vec::with_capacity((PATCH_STRIDE - 1) * (PATCH_STRIDE - 1) * 6);
         for row in 0..(PATCH_STRIDE - 1) {
@@ -129,7 +134,7 @@ impl PlanetQuadtree {
         }
 
         Ok(Self {
-            planet_id: planet.id,
+            planet_index,
             system_index,
             roots,
             shared_ibo,
