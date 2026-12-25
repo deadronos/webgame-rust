@@ -23,6 +23,7 @@ features = [
   "Document",
   "HtmlCanvasElement",
   "WebGl2RenderingContext",
+  "WebGlActiveInfo",
   "WebGlBuffer",
   "WebGlFramebuffer",
   "WebGlProgram",

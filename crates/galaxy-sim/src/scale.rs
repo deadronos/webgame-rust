@@ -189,7 +189,19 @@ pub fn visual_orbit_scale_for_body(system: &StarSystem, body_index: usize) -> f6
 /// [`visual_orbit_scale_for_body`]. Physical positions remain available via
 /// `StarSystem::body_positions_au` for telemetry and orbital validation.
 pub fn visual_body_positions_au(system: &StarSystem, sim_time: f64) -> Vec<DVec3> {
-    let mut positions = vec![DVec3::ZERO; system.planets.len()];
+    let mut positions = Vec::new();
+    visual_body_positions_au_into(system, sim_time, &mut positions);
+    positions
+}
+
+/// Reusable-buffer variant of [`visual_body_positions_au`] for per-frame render loops.
+pub(crate) fn visual_body_positions_au_into(
+    system: &StarSystem,
+    sim_time: f64,
+    positions: &mut Vec<DVec3>,
+) {
+    positions.clear();
+    positions.resize(system.planets.len(), DVec3::ZERO);
     for (idx, body) in system.planets.iter().enumerate() {
         let local = body.orbit.position_au(sim_time) * visual_orbit_scale_for_body(system, idx);
         positions[idx] = match body
@@ -200,7 +212,6 @@ pub fn visual_body_positions_au(system: &StarSystem, sim_time: f64) -> Vec<DVec3
             None => local,
         };
     }
-    positions
 }
 
 /// Rendered heliocentric position of a single body in the system AU frame.
