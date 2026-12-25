@@ -1,21 +1,19 @@
-pub mod bridge;
+pub use crate::sim::bridge;
+
 mod camera;
-mod gl;
-mod math;
-mod renderer;
-mod scale;
-mod shaders;
-mod terrain;
-mod universe;
+mod content;
+mod render;
+mod sim;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
-use crate::bridge::{ZoomPreset, zoom_preset_summaries};
-use crate::camera::{CameraController, CinematicScene, all_scene_summaries};
-use crate::renderer::Renderer;
-use crate::universe::GalaxyUniverse;
+use crate::camera::CameraController;
+use crate::content::{CinematicScene, all_scene_summaries};
+use crate::render::Renderer;
+use crate::sim::bridge::{ZoomPreset, zoom_preset_summaries};
+use crate::sim::universe::GalaxyUniverse;
 
 #[cfg(test)]
 pub(crate) fn test_universe() -> &'static GalaxyUniverse {

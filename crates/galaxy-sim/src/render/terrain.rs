@@ -1,0 +1,404 @@
+//! WebGL2 terrain quadtree mesh management.
+//!
+//! Terrain height sampling, cube-sphere mapping, and CPU vertex generation live in
+//! `sim::terrain`; this module owns only GL patch resources, subdivision state, and uploads
+//! through `render::gl`.
+
+use glam::DVec3;
+use web_sys::WebGl2RenderingContext as Gl;
+
+use super::gl::{self, Buffer, Mesh};
+use crate::sim::terrain::{
+    PATCH_STRIDE, QuadAction, build_patch_vertices, cube_uv_to_sphere, quadtree_action,
+    surface_radius_norm,
+};
+use crate::sim::universe::PlanetDef;
+
+/// GPU-uploaded mesh for a single quadtree patch.
+pub(crate) struct PatchGpu {
+    pub(crate) mesh: Mesh,
+    pub(crate) center_local: DVec3,
+}
+
+/// A node in one of the 6 cube-sphere quadtrees.
+struct QuadNode {
+    face: u8,
+    depth: u8,
+    /// Patch bounds on the cube face in [-1, 1].
+    u_min: f64,
+    v_min: f64,
+    size: f64,
+    /// Approximate center direction on the unit sphere.
+    center_dir: DVec3,
+    /// Approximate surface center position in planet-local units.
+    center_pos: DVec3,
+    gpu: Option<PatchGpu>,
+    children: Option<Box<[QuadNode; 4]>>,
+}
+
+impl QuadNode {
+    fn new(face: u8, depth: u8, u_min: f64, v_min: f64, size: f64, planet: &PlanetDef) -> Self {
+        let u_mid = u_min + size * 0.5;
+        let v_mid = v_min + size * 0.5;
+        let center_dir = cube_uv_to_sphere(face, u_mid, v_mid);
+        let r = surface_radius_norm(planet, center_dir);
+        Self {
+            face,
+            depth,
+            u_min,
+            v_min,
+            size,
+            center_dir,
+            center_pos: center_dir * r,
+            gpu: None,
+            children: None,
+        }
+    }
+
+    fn all_children_ready(&self) -> bool {
+        match &self.children {
+            Some(ch) => ch.iter().all(|c| c.gpu.is_some()),
+            None => false,
+        }
+    }
+
+    fn free_gpu(&mut self) {
+        if let Some(mut gpu) = self.gpu.take() {
+            gpu.mesh.destroy();
+        }
+        if let Some(children) = &mut self.children {
+            for child in children.iter_mut() {
+                child.free_gpu();
+            }
+        }
+    }
+}
+
+/// Adaptive 6-face Cube-Sphere Quadtree for a single focused planet.
+pub struct PlanetQuadtree {
+    pub planet_id: usize,
+    pub system_index: usize,
+    roots: Vec<QuadNode>,
+    shared_ibo: Buffer,
+    index_count: i32,
+    destroyed: bool,
+    pub active_patch_count: usize,
+    pub max_active_depth: u8,
+}
+
+impl PlanetQuadtree {
+    pub fn new(gl: &Gl, system_index: usize, planet: &PlanetDef) -> Result<Self, String> {
+        // Build shared index buffer for a PATCH_STRIDE x PATCH_STRIDE grid
+        let mut indices: Vec<u16> = Vec::with_capacity((PATCH_STRIDE - 1) * (PATCH_STRIDE - 1) * 6);
+        for row in 0..(PATCH_STRIDE - 1) {
+            for col in 0..(PATCH_STRIDE - 1) {
+                let i0 = (row * PATCH_STRIDE + col) as u16;
+                let i1 = i0 + 1;
+                let i2 = ((row + 1) * PATCH_STRIDE + col) as u16;
+                let i3 = i2 + 1;
+                // Counter-clockwise outward winding
+                indices.push(i0);
+                indices.push(i1);
+                indices.push(i2);
+                indices.push(i1);
+                indices.push(i3);
+                indices.push(i2);
+            }
+        }
+
+        let shared_ibo = Buffer::new(gl, "quadtree IBO")?;
+        shared_ibo.bind_element();
+        shared_ibo.upload_u16_element(&indices);
+        Buffer::unbind_element(gl);
+
+        let mut roots = Vec::with_capacity(6);
+        for face in 0..6 {
+            let mut root = QuadNode::new(face, 0, -1.0, -1.0, 2.0, planet);
+            match build_patch_gpu(gl, &shared_ibo, &root, planet) {
+                Ok(gpu) => {
+                    root.gpu = Some(gpu);
+                    roots.push(root);
+                }
+                Err(err) => {
+                    for root in &mut roots {
+                        root.free_gpu();
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(Self {
+            planet_id: planet.id,
+            system_index,
+            roots,
+            shared_ibo,
+            index_count: indices.len() as i32,
+            destroyed: false,
+            active_patch_count: 6,
+            max_active_depth: 0,
+        })
+    }
+
+    pub fn index_count(&self) -> i32 {
+        self.index_count
+    }
+
+    /// Update subdivision based on camera position in planet-local normalized space (`1.0 = planet radius`).
+    /// Builds at most `max_builds` new patches per frame to keep frame times silky smooth.
+    pub fn update(
+        &mut self,
+        gl: &Gl,
+        planet: &PlanetDef,
+        cam_local: DVec3,
+        max_builds: usize,
+    ) -> Result<(), String> {
+        let cam_dist = cam_local.length().max(1.00001);
+        let cam_dir = cam_local / cam_dist;
+        // Conservative horizon cosine so mountain ridges & horizon patches are NEVER clipped prematurely!
+        let horizon_cos = (0.86 / cam_dist).clamp(0.0, 0.86);
+
+        let mut builds_remaining = max_builds;
+        for root in &mut self.roots {
+            update_node(
+                gl,
+                &self.shared_ibo,
+                root,
+                planet,
+                cam_local,
+                cam_dir,
+                horizon_cos,
+                &mut builds_remaining,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Visit all visible leaf patches for rendering this frame without allocating a list.
+    pub fn for_each_visible<F>(&mut self, cam_local: DVec3, mut visit: F)
+    where
+        F: FnMut(&Mesh, DVec3),
+    {
+        let cam_dist = cam_local.length().max(1.00001);
+        let cam_dir = cam_local / cam_dist;
+        let horizon_cos = (0.84 / cam_dist).clamp(0.0, 0.84);
+
+        let mut count = 0usize;
+        let mut max_depth = 0u8;
+        for root in &self.roots {
+            visit_node(
+                root,
+                cam_dir,
+                horizon_cos,
+                &mut visit,
+                &mut count,
+                &mut max_depth,
+            );
+        }
+        self.active_patch_count = count;
+        self.max_active_depth = max_depth;
+    }
+
+    pub fn destroy(&mut self) {
+        if self.destroyed {
+            return;
+        }
+        self.destroyed = true;
+        for root in &mut self.roots {
+            root.free_gpu();
+        }
+        self.shared_ibo.destroy();
+    }
+}
+
+impl Drop for PlanetQuadtree {
+    fn drop(&mut self) {
+        self.destroy();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_node(
+    gl: &Gl,
+    shared_ibo: &Buffer,
+    node: &mut QuadNode,
+    planet: &PlanetDef,
+    cam_local: DVec3,
+    cam_dir: DVec3,
+    horizon_cos: f64,
+    builds_remaining: &mut usize,
+) -> Result<(), String> {
+    // Ensure node itself has GPU data
+    if node.gpu.is_none() {
+        if *builds_remaining > 0 {
+            node.gpu = Some(build_patch_gpu(gl, shared_ibo, node, planet)?);
+            *builds_remaining -= 1;
+        } else {
+            return Ok(());
+        }
+    }
+
+    let dist = (cam_local - node.center_pos).length();
+    // Angular margin so large patches near the limb aren't prematurely culled
+    let angular_margin = (node.size * 0.95).min(1.5);
+    let visible_hemisphere = node.center_dir.dot(cam_dir) > (horizon_cos - angular_margin);
+
+    let action = quadtree_action(node.depth, node.size, visible_hemisphere, dist);
+
+    if action == QuadAction::Split {
+        if node.children.is_none() {
+            let half = node.size * 0.5;
+            let d = node.depth + 1;
+            let f = node.face;
+            let u = node.u_min;
+            let v = node.v_min;
+            node.children = Some(Box::new([
+                QuadNode::new(f, d, u, v, half, planet),
+                QuadNode::new(f, d, u + half, v, half, planet),
+                QuadNode::new(f, d, u, v + half, half, planet),
+                QuadNode::new(f, d, u + half, v + half, half, planet),
+            ]));
+        }
+
+        if let Some(children) = &mut node.children {
+            // Sort traversal order by closest child to camera so nearest terrain refines first!
+            let mut order = [0usize, 1, 2, 3];
+            order.sort_by(|&a, &b| {
+                let da = (cam_local - children[a].center_pos).length_squared();
+                let db = (cam_local - children[b].center_pos).length_squared();
+                da.total_cmp(&db)
+            });
+            for idx in order {
+                update_node(
+                    gl,
+                    shared_ibo,
+                    &mut children[idx],
+                    planet,
+                    cam_local,
+                    cam_dir,
+                    horizon_cos,
+                    builds_remaining,
+                )?;
+            }
+        }
+    } else if action == QuadAction::Merge
+        && let Some(mut children) = node.children.take()
+    {
+        for child in children.iter_mut() {
+            child.free_gpu();
+        }
+    }
+
+    Ok(())
+}
+
+fn visit_node<F>(
+    node: &QuadNode,
+    cam_dir: DVec3,
+    horizon_cos: f64,
+    visit: &mut F,
+    count: &mut usize,
+    max_depth: &mut u8,
+) where
+    F: FnMut(&Mesh, DVec3),
+{
+    let angular_margin = (node.size * 1.15).min(1.65);
+    if node.depth >= 1 && node.center_dir.dot(cam_dir) < (horizon_cos - angular_margin) {
+        return;
+    }
+
+    if node.all_children_ready()
+        && let Some(children) = &node.children
+    {
+        for child in children.iter() {
+            visit_node(child, cam_dir, horizon_cos, visit, count, max_depth);
+        }
+        return;
+    }
+
+    if let Some(gpu) = &node.gpu {
+        *max_depth = (*max_depth).max(node.depth);
+        *count += 1;
+        visit(&gpu.mesh, gpu.center_local);
+    }
+}
+
+/// Upload a CPU-generated patch vertex buffer to WebGL2 via the shared GL abstraction.
+fn build_patch_gpu(
+    gl: &Gl,
+    shared_ibo: &Buffer,
+    node: &QuadNode,
+    planet: &PlanetDef,
+) -> Result<PatchGpu, String> {
+    let center_local = node.center_pos;
+    let vertices = build_patch_vertices(
+        node.face,
+        node.u_min,
+        node.v_min,
+        node.size,
+        center_local,
+        planet,
+    );
+
+    let mesh = Mesh::upload_with_shared_ibo(
+        gl,
+        &vertices,
+        &gl::TERRAIN_PATCH_LAYOUT,
+        shared_ibo,
+        "terrain patch",
+    )?;
+
+    Ok(PatchGpu { mesh, center_local })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::universe::PlanetArchetype;
+    use crate::test_universe;
+
+    fn planet_with_archetype(archetype: PlanetArchetype) -> &'static PlanetDef {
+        test_universe()
+            .systems
+            .iter()
+            .flat_map(|s| s.planets.iter())
+            .find(|p| p.archetype == archetype)
+            .expect("hero catalog should cover every archetype")
+    }
+
+    #[test]
+    fn quad_nodes_partition_faces_and_anchor_to_the_surface() {
+        let planet = planet_with_archetype(PlanetArchetype::Terran);
+        let root = QuadNode::new(4, 0, -1.0, -1.0, 2.0, planet);
+        assert_eq!(root.face, 4);
+        assert_eq!(root.depth, 0);
+        assert!((root.center_dir - DVec3::Z).length() < 1e-12);
+        let expected_r = surface_radius_norm(planet, root.center_dir);
+        assert!((root.center_pos - root.center_dir * expected_r).length() < 1e-12);
+        assert!(root.children.is_none());
+        assert!(!root.all_children_ready());
+
+        let children = [
+            QuadNode::new(4, 1, -1.0, -1.0, 1.0, planet),
+            QuadNode::new(4, 1, 0.0, -1.0, 1.0, planet),
+            QuadNode::new(4, 1, -1.0, 0.0, 1.0, planet),
+            QuadNode::new(4, 1, 0.0, 0.0, 1.0, planet),
+        ];
+        for child in &children {
+            assert_eq!(child.face, root.face);
+            assert_eq!(child.depth, root.depth + 1);
+            assert!((child.center_dir.length() - 1.0).abs() < 1e-12);
+            assert!(child.size < root.size);
+            assert!(child.gpu.is_none());
+            assert!(
+                child.center_dir.z > 0.0,
+                "children should stay on the same cube face half-space"
+            );
+        }
+        // Children sit in each quadrant around the parent center.
+        assert!(children[0].center_dir.x < 0.0 && children[0].center_dir.y < 0.0);
+        assert!(children[1].center_dir.x > 0.0 && children[1].center_dir.y < 0.0);
+        assert!(children[2].center_dir.x < 0.0 && children[2].center_dir.y > 0.0);
+        assert!(children[3].center_dir.x > 0.0 && children[3].center_dir.y > 0.0);
+    }
+}

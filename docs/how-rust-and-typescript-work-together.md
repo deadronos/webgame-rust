@@ -96,7 +96,7 @@ const step = (now: number): void => {
 ```
 
 Inside `engine.tick(wallDt)` in Rust:
-1. **`CameraController::step`** advances the world clock by `wallDt × time_scale` (unless paused), keeps separate wall/ornament and cinematic director clocks, integrates the camera in bounded substeps, and checks exact `f64` terrain height so the camera never clips into mountains. World shaders read the wrapped simulation clock, while decorative starfield twinkle reads the ornament clock. Camera, renderer, and HUD telemetry all convert scale through the single `scale.rs` model (planet radii → system AU → galaxy light-years), and the world-space velocity estimator uses rendered system-AU body positions. See the README's *Scale Model* and *Time, Pause & Stepping Semantics* sections for scale/clock ownership, precision wrapping, and stepping policy.
+1. **`CameraController::step`** advances the world clock by `wallDt × time_scale` (unless paused), keeps separate wall/ornament and cinematic director clocks, integrates the camera in bounded substeps, and checks exact `f64` terrain height so the camera never clips into mountains. World shaders read the wrapped simulation clock, while decorative starfield twinkle reads the ornament clock. Camera, renderer, and HUD telemetry all convert scale through the single `sim/scale.rs` model (planet radii → system AU → galaxy light-years), and the world-space velocity estimator uses rendered system-AU body positions. See the README's *Scale Model* and *Time, Pause & Stepping Semantics* sections for scale/clock ownership, precision wrapping, and stepping policy.
 2. **`PlanetQuadtree::update`** (when close to a planet) splits or merges terrain patches around the camera, building up to 16 new high-detail patches per frame in Rust and uploading their vertices to WebGL2.
 3. **`Renderer::render`** executes 4 WebGL2 passes:
    - **Pass 1:** Atmospheric sky dome / Milky Way backdrop + 110,000 spiral galaxy stars + 820 nebulae.
@@ -132,7 +132,7 @@ Primitive numbers (`f64`, `u32`, `bool`) pass straight through WebAssembly CPU r
 For richer structured data—like the Star Atlas catalog (fetched once at startup) or the HUD telemetry readout (fetched ~9 times/sec)—Rust derives `serde::Serialize` on normal structs and converts them into plain JavaScript objects:
 
 ```rust
-// Rust (crates/galaxy-sim/src/bridge.rs)
+// Rust (crates/galaxy-sim/src/sim/bridge.rs)
 #[derive(Serialize, ts_rs::TS)]
 pub struct TelemetrySnapshot {
     pub planet_name: String,
@@ -148,7 +148,7 @@ pub fn get_telemetry(&self) -> Result<JsValue, JsValue> {
 }
 ```
 
-On the TypeScript side, the bridge DTOs are not hand-mirrored: `crates/galaxy-sim/src/bridge.rs` defines the Rust payloads/enums with `ts-rs`, and `npm run contract:generate` writes `src/engine/bridge.generated.ts` (committed). `src/engine/types.ts` simply re-exports those generated types, while `src/engine/bridge.ts` validates/decodes every payload at the WASM boundary and throws a `BridgeContractError` on schema drift or malformed enums. `npm run contract:check` (and `cargo test`) fails if the generated contract is stale. HUD views consume a narrow `HudClient` interface and engine-provided metadata (planet actions, scene shortcuts, zoom presets), so `src/ui/hud.ts` and `src/ui/views/*` never cast WASM results or branch on display labels.
+On the TypeScript side, the bridge DTOs are not hand-mirrored: `crates/galaxy-sim/src/sim/bridge.rs` defines the Rust payloads/enums with `ts-rs`, and `npm run contract:generate` writes `src/engine/bridge.generated.ts` (committed). `src/engine/types.ts` simply re-exports those generated types, while `src/engine/bridge.ts` validates/decodes every payload at the WASM boundary and throws a `BridgeContractError` on schema drift or malformed enums. `npm run contract:check` (and `cargo test`) fails if the generated contract is stale. HUD views consume a narrow `HudClient` interface and engine-provided metadata (planet actions, scene shortcuts, zoom presets), so `src/ui/hud.ts` and `src/ui/views/*` never cast WASM results or branch on display labels.
 
 ### Memory Cleanup Bonus (`engine.free()`)
 Rust objects exposed to JS live in WebAssembly memory, which JavaScript's garbage collector doesn't automatically manage the same way as regular JS objects. That's why `GalaxyClient::dispose()` calls `this.engine.free()` on `beforeunload` to cleanly release Rust's memory.
@@ -160,7 +160,7 @@ Rust objects exposed to JS live in WebAssembly memory, which JavaScript's garbag
 You might wonder: *Can WebAssembly call OpenGL/WebGL directly?*
 Not directly to hardware—WASM talks to the browser's WebGL2 API through `web-sys` (which calls the browser's native C++ WebGL2 implementation).
 
-One cool trick used in `crates/galaxy-sim/src/terrain.rs` and `renderer.rs` makes uploading geometry to the GPU blazingly fast:
+One cool trick used in `crates/galaxy-sim/src/render/gl.rs` and `render/mod.rs` makes uploading geometry to the GPU blazingly fast:
 
 ```rust
 unsafe {
@@ -186,7 +186,7 @@ Rust solves this with a **floating-origin trick**:
 3. Every frame, Rust subtracts the camera position from each patch center **in `f64` first**, and only converts that tiny leftover offset to `f32` right before sending it to the shader:
 
 ```rust
-// crates/galaxy-sim/src/renderer.rs
+// crates/galaxy-sim/src/render/mod.rs
 let offset_cam = (patch_world - frame.cam_rel_planet_radii).as_vec3();
 self.prog_terrain.set_vec3(&self.gl, "uPatchOffsetCam", offset_cam);
 ```
@@ -215,9 +215,9 @@ Notice how TypeScript 7 (`tsc --noEmit`) only **typechecks**, while Vite handles
 
 Want to experiment and immediately see changes? Keep `npm run dev` running in one terminal, make an edit, and rebuild WASM (`npm run wasm:build`) if you edited Rust (TS/CSS edits hot-reload instantly!):
 
-- **Invent a new planet:** Add a `PlanetDef` entry in `crates/galaxy-sim/src/universe.rs` (give it rings, lava, oceans, or bioluminescence—it automatically appears in the Galactic Atlas HUD!).
-- **Sculpt wilder mountains:** Tweak `max_terrain_relief` in `universe.rs` or the ridged-noise frequencies in `sample_terrain()` inside `crates/galaxy-sim/src/terrain.rs`.
-- **Change atmosphere or lava colors:** Edit `TERRAIN_FS` or `SKY_DOME_FS` inside `crates/galaxy-sim/src/shaders.rs`.
-- **Choreograph a new flyover scene:** Add a variant to `CinematicScene` in `crates/galaxy-sim/src/camera.rs`—the HUD Scenes menu reads `get_cinematic_scenes()` (including order and shortcut metadata) dynamically from Rust, so your new scene shows up automatically!
-- **Change bridge payloads or action/zoom metadata:** Edit the DTOs in `crates/galaxy-sim/src/bridge.rs`, run `npm run contract:generate` to refresh `src/engine/bridge.generated.ts`, update any runtime decoder fields in `src/engine/bridge.ts`, and run `npm run contract:check` + `npm run test:unit`.
+- **Invent a new planet:** Add a `PlanetDef` entry in `crates/galaxy-sim/src/content/catalog.rs` (give it rings, lava, oceans, or bioluminescence—it automatically appears in the Galactic Atlas HUD!).
+- **Sculpt wilder mountains:** Tweak `max_terrain_relief` in `content/catalog.rs` or the ridged-noise frequencies in `sample_terrain()` inside `crates/galaxy-sim/src/sim/terrain.rs`.
+- **Change atmosphere or lava colors:** Edit `TERRAIN_FS` or `SKY_DOME_FS` inside `crates/galaxy-sim/src/render/shaders.rs` (or the GLSL modules under `crates/galaxy-sim/src/render/shaders/`).
+- **Choreograph a new flyover scene:** Add a variant to `CinematicScene` in `crates/galaxy-sim/src/content/scenes.rs` and its choreography in `crates/galaxy-sim/src/camera/director.rs`—the HUD Scenes menu reads `get_cinematic_scenes()` (including order and shortcut metadata) dynamically from Rust, so your new scene shows up automatically!
+- **Change bridge payloads or action/zoom metadata:** Edit the DTOs in `crates/galaxy-sim/src/sim/bridge.rs`, run `npm run contract:generate` to refresh `src/engine/bridge.generated.ts`, update any runtime decoder fields in `src/engine/bridge.ts`, and run `npm run contract:check` + `npm run test:unit`.
 - **Add a new HUD button or slider:** Expose a `#[wasm_bindgen]` setter on `GalaxyEngine` in `crates/galaxy-sim/src/lib.rs`, wrap it in `src/engine/galaxyClient.ts` (implementing `HudClient`), and wire it through the small view modules in `src/ui/views/`.

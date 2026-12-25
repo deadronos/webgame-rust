@@ -20,9 +20,11 @@ Zoom continuously from **120,000 light-years** above a 110,000-star barred spira
 New to Rust + WebAssembly in the browser? Read the hobbyist guide:
 **[docs/how-rust-and-typescript-work-together.md](./docs/how-rust-and-typescript-work-together.md)**
 
+For the Rust crate layout and dependency direction, see the **[Rust engine module map](./docs/rust-engine-module-map.md)**.
+
 ### Scale Model
 
-All spatial units, zoom clamps, presets, progress normalization, and the galaxy/system handoff live in one authoritative module, [`crates/galaxy-sim/src/scale.rs`](./crates/galaxy-sim/src/scale.rs):
+All spatial units, zoom clamps, presets, progress normalization, and the galaxy/system handoff live in one authoritative module, [`crates/galaxy-sim/src/sim/scale.rs`](./crates/galaxy-sim/src/sim/scale.rs):
 
 - **Frames:** focused-body planet radii, host-star system AU, and galaxy light-years. Physical radii (`radius_km / KM_PER_AU`) are kept distinct from the deliberately stylized visual radii used by the renderer.
 - **Zoom range:** the single altitude range is `0.0035..50,000` planet radii; surface, orbit, system, and galaxy presets all resolve through the same model. At maximum zoom every body reaches at least **120,000 light-years** (verified by unit tests).

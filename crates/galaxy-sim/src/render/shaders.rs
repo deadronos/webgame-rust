@@ -1,6 +1,6 @@
 /// GLSL ES 3.00 shaders for every scale of the simulation.
 ///
-/// GLSL source lives under `src/shaders/` and is composed at compile time with
+/// GLSL source lives under `src/render/shaders/` and is composed at compile time with
 /// `include_str!`:
 ///
 /// - `common/header.glsl` — `#version 300 es` + `precision highp float;` header.
