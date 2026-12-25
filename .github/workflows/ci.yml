@@ -22,45 +22,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable with wasm32 target, rustfmt, and clippy
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-          components: rustfmt, clippy
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install wasm-pack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-pack
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-
-      - name: Lint Rust with clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Setup pinned toolchain and dependencies
+        uses: ./.github/actions/setup-toolchain
 
       - name: Run Rust unit tests
-        run: npm run test:rust
+        run: npm run rust:test
 
       - name: Build Rust WebAssembly package
         run: npm run wasm:build
 
-      - name: Verify generated TypeScript bridge contract
-        run: npm run contract:check
-
-      - name: Typecheck (TypeScript 7), lint (oxlint), and format check (oxfmt)
+      - name: Run Rust lint/format, bridge contract, and TypeScript checks
         run: npm run check
 
       - name: Run TypeScript unit tests

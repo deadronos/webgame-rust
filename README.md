@@ -43,25 +43,34 @@ All spatial units, zoom clamps, presets, progress normalization, and the galaxy/
 
 ## Local Development
 
-Prerequisites: Rust (`wasm32-unknown-unknown` target), `wasm-pack`, and Node.js 22+.
+Prerequisites (pinned for reproducible local/CI builds):
+
+- Rust **1.99.1** with `rustfmt`, `clippy`, and the `wasm32-unknown-unknown` target — `rust-toolchain.toml` selects this automatically via `rustup`
+- [`wasm-pack`](https://rustwasm.github.io/wasm-pack/) **0.15.0**
+- Node.js **22+** (CI uses Node.js 24) and npm **11.20.0** (`packageManager` in `package.json`)
 
 ```bash
-npm install
+npm ci
 npm run wasm:build
+npm run check
 npm run dev
 ```
+
+`npm run check` verifies Rust formatting, Clippy (`-D warnings`), the bridge contract, TypeScript types, `oxlint`, and `oxfmt`. If `src/wasm-pkg/` has not been generated yet, the check scripts stop with a clear message pointing at `npm run wasm:build` instead of a raw TypeScript resolution error.
 
 ### Scripts
 
 - `npm run wasm:build` — Compile `crates/galaxy-sim` to optimized WebAssembly (`src/wasm-pkg/`)
 - `npm run dev` — Start Vite dev server
-- `npm run check` — Run TypeScript 7 (`tsc --noEmit`), `oxlint`, and `oxfmt --check`
-- `npm run test:rust` — Run Rust unit tests (`cargo test --workspace`)
+- `npm run rust:fmt` / `npm run rust:fmt:check` — Format / verify Rust formatting (`cargo fmt`)
+- `npm run rust:clippy` — Lint Rust with Clippy (`-D warnings`)
+- `npm run rust:test` (alias `npm run test:rust`) — Run Rust unit tests (`cargo test --workspace`)
+- `npm run check` — Rust formatting, Clippy, bridge contract drift check, TypeScript 7 (`tsc --noEmit`), `oxlint`, and `oxfmt --check`
 - `npm run test:unit` — Run TypeScript/Vitest unit tests
 - `npm run test:e2e` — Run the Playwright Chromium smoke test against the built app
 - `npm run build` — Full Rust WASM + TypeScript 7 + Vite production build
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full test layout and CI gate commands.
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full test layout, version pins, and CI gate commands.
 
 ## Controls
 
@@ -70,7 +79,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the full test layout and CI gate co
 
 ## Deployment
 
-Pushing any `v*` tag triggers [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml), which builds the Rust/WASM package, runs TypeScript 7 / `oxlint` / `oxfmt` checks, builds the Vite bundle, and deploys to GitHub Pages:
+Pushing any `v*` tag triggers [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml), which runs the CI checks, builds the Rust/WASM package and Vite bundle, and deploys to GitHub Pages. Production builds intentionally emit no source maps (`sourcemap: false` in `vite.config.ts`); the Vite dev server still serves source maps for local debugging.
 
 ```bash
 git tag v0.1.0

@@ -6,21 +6,28 @@
   "scripts": {
     "wasm:build": "wasm-pack build crates/galaxy-sim --target web --release --out-dir ../../src/wasm-pkg",
     "wasm:dev": "wasm-pack build crates/galaxy-sim --target web --dev --out-dir ../../src/wasm-pkg",
+    "ensure:wasm": "node scripts/ensure-wasm.mjs",
     "contract:generate": "BLESS_BRIDGE_CONTRACT=1 cargo test -p galaxy-sim --test bridge_contract",
     "contract:check": "cargo test -p galaxy-sim --test bridge_contract",
     "dev": "vite",
     "build": "npm run wasm:build && tsc --noEmit && vite build",
-    "build:web": "tsc --noEmit && vite build",
+    "build:web": "npm run ensure:wasm && tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
-    "lint": "oxlint src tests vite.config.ts vitest.config.ts playwright.config.ts",
-    "lint:fix": "oxlint --fix src tests vite.config.ts vitest.config.ts playwright.config.ts",
-    "format": "oxfmt src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
-    "format:check": "oxfmt --check src tests index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
-    "check": "npm run contract:check && npm run typecheck && npm run lint && npm run format:check",
-    "test:rust": "cargo test --workspace",
-    "test:unit": "vitest run",
-    "test:unit:watch": "vitest",
+    "typecheck": "npm run ensure:wasm && tsc --noEmit",
+    "lint": "oxlint src tests scripts vite.config.ts vitest.config.ts playwright.config.ts",
+    "lint:fix": "oxlint --fix src tests scripts vite.config.ts vitest.config.ts playwright.config.ts",
+    "format": "oxfmt src tests scripts index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
+    "format:check": "oxfmt --check src tests scripts index.html vite.config.ts vitest.config.ts playwright.config.ts package.json tsconfig.json",
+    "rust:fmt": "cargo fmt --all",
+    "rust:fmt:check": "cargo fmt --all -- --check",
+    "rust:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
+    "rust:test": "cargo test --workspace",
+    "check:rust": "npm run rust:fmt:check && npm run rust:clippy && npm run contract:check",
+    "check:ts": "npm run typecheck && npm run lint && npm run format:check",
+    "check": "npm run ensure:wasm && npm run check:rust && npm run check:ts",
+    "test:rust": "npm run rust:test",
+    "test:unit": "npm run ensure:wasm && vitest run",
+    "test:unit:watch": "npm run ensure:wasm && vitest",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -36,5 +43,10 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
-  }
+  },
+  "engines": {
+    "node": ">=22",
+    "npm": ">=11"
+  },
+  "packageManager": "npm@11.20.0"
 }
